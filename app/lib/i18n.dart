@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 轻量 i18n:字典查键,缺键回退中文,中文缺键回退键名。
@@ -38,6 +38,11 @@ class L10n {
     'common.done': '完成',
     'common.add': '添加',
     'common.leave': '退出',
+    'intro.skip': '跳过',
+    'intro.next': '下一步',
+    'intro.start': '开始使用',
+    'intro.replay': '使用引导',
+    'profile.avatar': '设置头像',
     'header.tagline': '局域网安全直连 · 消息只存两台设备',
     'header.onlineCount': '{n} 台在线',
     'devices.paired': '已配对',
@@ -50,6 +55,8 @@ class L10n {
     'devices.markSelf': '我的设备',
     'devices.unmarkSelf': '取消我的设备',
     'devices.unpair': '解除配对',
+    'devices.unpairedRemote': '{name} 已解除配对，聊天已关闭，本地聊天记录已清除',
+    'devices.unpairedLocal': '已解除与 {name} 的配对，本地聊天记录已清除',
     'devices.openInbox': '打开接收文件夹',
     'devices.tapToChat': '点击开始聊天',
     'chat.inputHint': '输入消息…',
@@ -199,6 +206,9 @@ class L10n {
     'devices.markSelf': 'My device',
     'devices.unmarkSelf': 'Unmark my device',
     'devices.unpair': 'Unpair',
+    'devices.unpairedRemote':
+        '{name} unpaired. Chat closed and local history cleared.',
+    'devices.unpairedLocal': 'Unpaired {name}. Local history cleared.',
     'devices.openInbox': 'Open inbox folder',
     'devices.tapToChat': 'Tap to start chatting',
     'chat.inputHint': 'Message…',

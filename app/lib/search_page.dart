@@ -1,11 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'chat_page.dart';
 import 'i18n.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 全库消息搜索:文本 + 文件名,跨全部会话,点击跳转会话。
 class SearchPage extends StatefulWidget {
@@ -94,69 +96,68 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: TextField(
-          controller: _controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: L10n.t('search.hint'),
-            border: InputBorder.none,
+    final p = GlassPalette.of(context);
+    return GlassScaffold(
+      title: L10n.t('search.title'),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.sm, GlassSpace.gutter, GlassSpace.sm),
+            child: GlassTextField(
+              controller: _controller,
+              autofocus: true,
+              hint: L10n.t('search.hint'),
+              prefixIcon: Icons.search_rounded,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) {
+                _debounce?.cancel();
+                _run();
+              },
+              onChanged: (_) => _onChanged(),
+            ),
           ),
-          onSubmitted: (_) {
-            _debounce?.cancel();
-            _run();
-          },
-          onChanged: (_) => _onChanged(),
-        ),
-        actions: [
-          IconButton(icon: const Icon(Icons.search), onPressed: _run),
+          Expanded(
+            child: _results.isEmpty
+                ? EmptyState(
+                    compact: true,
+                    icon: Icons.search_rounded,
+                    title: _controller.text.isEmpty
+                        ? L10n.t('search.empty')
+                        : L10n.t('search.noMatch'),
+                  )
+                : ListView.builder(
+                    padding: EdgeInsets.zero,
+                    itemCount: _results.length,
+                    itemBuilder: (ctx, i) {
+                      final m = _results[i];
+                      final (name, icon, _) = _convInfo(m);
+                      final isMine =
+                          m.senderId == widget.engine.identity.deviceId;
+                      final snippet = switch (m.kind) {
+                        Message.kindImage => '[图片] ${m.text}',
+                        Message.kindVideo => '[视频] ${m.text}',
+                        Message.kindFile => '[文件] ${m.fileName ?? ''}',
+                        Message.kindVoice => '[语音] ${m.durationMs / 1000}s',
+                        _ => m.text,
+                      };
+                      return GlassRow(
+                        leading: CircleAvatar(
+                          radius: 18,
+                          backgroundColor: p.accentTint,
+                          child: Icon(icon, size: 18, color: p.accent),
+                        ),
+                        title: snippet,
+                        subtitle: isMine ? '我 → $name' : '$name → 我',
+                        trailing: Text(_timeText(m.createdAtMs),
+                            style: GlassText.caption2(p)),
+                        onTap: () => _open(m),
+                      );
+                    },
+                  ),
+          ),
         ],
       ),
-      body: _results.isEmpty
-          ? Center(
-              child: Text(
-                _controller.text.isEmpty ? L10n.t('search.empty') : L10n.t('search.noMatch'),
-                style: TextStyle(color: Colors.grey.shade500),
-              ),
-            )
-          : ListView.builder(
-              itemCount: _results.length,
-              itemBuilder: (ctx, i) {
-                final m = _results[i];
-                final (name, icon, _) = _convInfo(m);
-                final isMine = m.senderId == widget.engine.identity.deviceId;
-                final snippet = switch (m.kind) {
-                  Message.kindImage => '[图片] ${m.text}',
-                  Message.kindVideo => '[视频] ${m.text}',
-                  Message.kindFile => '[文件] ${m.fileName ?? ''}',
-                  Message.kindVoice => '[语音] ${m.durationMs / 1000}s',
-                  _ => m.text,
-                };
-                return ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: scheme.secondaryContainer,
-                    child: Icon(icon,
-                        size: 20, color: scheme.onSecondaryContainer),
-                  ),
-                  title: Text(
-                    snippet,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                      isMine ? '我 → $name' : '$name → 我',
-                      style: const TextStyle(fontSize: 12)),
-                  trailing: Text(
-                    _timeText(m.createdAtMs),
-                    style:
-                        TextStyle(fontSize: 11, color: Colors.grey.shade500),
-                  ),
-                  onTap: () => _open(m),
-                );
-              },
-            ),
     );
   }
 

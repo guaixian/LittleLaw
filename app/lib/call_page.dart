@@ -1,11 +1,11 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'call.dart';
 import 'globals.dart';
-import 'theme/app_theme.dart';
+import 'theme/glass_tokens.dart';
 
 /// 通话页:远程画面全屏 + 本地画中画 + 控制条;
 /// 来电状态显示接听/拒绝;结束自动返回。
@@ -79,6 +79,7 @@ class _CallPageState extends State<CallPage> {
   @override
   Widget build(BuildContext context) {
     final m = widget.manager;
+    final p = GlassPalette.of(context);
     final peer = m.peerId != null ? rtcManager?.engine.peerById(m.peerId!) : null;
     final title = peer?.deviceName ?? 'LittleLaw 通话';
 
@@ -135,11 +136,10 @@ class _CallPageState extends State<CallPage> {
                       Row(
                         children: [
                           CircleAvatar(
-                            backgroundColor:
-                                themeController.skin.primary,
+                            backgroundColor: p.accent,
                             child: Icon(
                               m.isVideo ? Icons.videocam : Icons.call,
-                              color: Colors.white,
+                              color: p.onAccent,
                               size: 20,
                             ),
                           ),
@@ -196,18 +196,19 @@ class _CallPageState extends State<CallPage> {
 
   Widget _controls() {
     final m = widget.manager;
+    final p = GlassPalette.of(context);
     if (_state == CallState.incoming) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           _roundButton(
-            icon: Icons.call_end,
-            color: Colors.red,
+            icon: Icons.call_end_rounded,
+            color: p.critical,
             onTap: m.reject,
           ),
           _roundButton(
-            icon: Icons.call,
-            color: Colors.green,
+            icon: Icons.call_rounded,
+            color: p.good,
             onTap: m.accept,
           ),
         ],
@@ -217,7 +218,7 @@ class _CallPageState extends State<CallPage> {
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
       children: [
         _roundButton(
-          icon: _muted ? Icons.mic_off : Icons.mic,
+          icon: _muted ? Icons.mic_off_rounded : Icons.mic_rounded,
           active: _muted,
           onTap: () {
             m.toggleMute();
@@ -230,7 +231,7 @@ class _CallPageState extends State<CallPage> {
             onTap: () => m.switchCamera(),
           ),
         _roundButton(
-          icon: _speakerOn ? Icons.volume_up : Icons.volume_off,
+          icon: _speakerOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
           active: _speakerOn,
           onTap: () {
             m.toggleSpeaker();
@@ -238,8 +239,8 @@ class _CallPageState extends State<CallPage> {
           },
         ),
         _roundButton(
-          icon: Icons.call_end,
-          color: Colors.red,
+          icon: Icons.call_end_rounded,
+          color: p.critical,
           onTap: m.hangUp,
         ),
       ],
@@ -252,11 +253,11 @@ class _CallPageState extends State<CallPage> {
     Color? color,
     bool active = false,
   }) {
-    final skin = themeController.skin;
+    final p = GlassPalette.of(context);
     // 未激活底色加深 + 细边框,保证亮视频画面上按钮仍可见。
     final bg = color ??
         (active
-            ? skin.primary
+            ? p.accent
             : Colors.black.withValues(alpha: 0.45));
     return Material(
       color: bg,
@@ -269,9 +270,9 @@ class _CallPageState extends State<CallPage> {
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: SizedBox(
-          width: 58,
-          height: 58,
-          child: Icon(icon, color: Colors.white),
+          width: 60,
+          height: 60,
+          child: Icon(icon, color: Colors.white, size: 24),
         ),
       ),
     );

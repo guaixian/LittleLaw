@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<!--
-		iOS 14+ 收发 UDP 组播必须声明该 entitlement。
-		前提:付费 Apple Developer 账号,并在 App ID 中启用
-		"Multicast Networking" 能力;Xcode 中 Signing & Capabilities
-		添加 "Multicast Networking" 后会自动关联本文件。
-		若无此 entitlement,发现层会自动降级为子网扫描,功能仍可用。
+		可选的受限 Apple 能力，默认不链接到 Runner target。
+		局域网发现默认使用签名 UDP 单播扫描，不需要 Multicast Networking。
+		若使用付费团队并需要 NFC/热点/组播，请在 Xcode Signing & Capabilities
+		启用对应能力后，再将本文件设为 CODE_SIGN_ENTITLEMENTS。
+		个人开发团队不支持这些能力，直接链接会导致 Release 无法签名。
 	-->
 	<key>com.apple.developer.networking.multicast</key>
 	<true/>

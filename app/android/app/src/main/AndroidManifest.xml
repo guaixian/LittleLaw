@@ -29,6 +29,10 @@
         android:label="littlelaw"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- 液态玻璃渲染器:启用 Flutter GPU(Impeller) -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableFlutterGPU"
+            android:value="true" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

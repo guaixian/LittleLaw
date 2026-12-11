@@ -34,11 +34,14 @@ export 'src/oob/base45.dart' show Base45;
 export 'src/oob/lan_oob.dart' show LanOobPayload;
 export 'src/oob/qr_chunker.dart' show QrChunker, QrReassembler;
 export 'src/rendezvous/rendezvous.dart'
-    show RendezvousClient, RendezvousSignal, RendezvousMail, RendezvousPeerOnline;
+    show
+        RendezvousClient,
+        RendezvousSignal,
+        RendezvousMail,
+        RendezvousPeerOnline;
 export 'src/net/upnp.dart' show UpnpMapper;
 export 'src/pairing/pairing.dart' show PairRequestEvent, PairResult;
-export 'src/store/store.dart'
-    show Message, Peer, Store, Group, ConvSummary;
+export 'src/store/store.dart' show Message, Peer, Store, Group, ConvSummary;
 export 'src/crypto/backup_codec.dart' show BackupCodec;
 export 'src/crypto/file_vault.dart' show FileVault;
 export 'src/sync/sync_engine.dart'
@@ -113,6 +116,8 @@ class LittleLawEngine {
   StreamSubscription<DiscoveredDevice>? _discoverySub;
   StreamSubscription<String>? _discoveryExpiredSub;
   StreamSubscription<String>? _peerOfflineSub;
+  Timer? _unpairRetryTimer;
+  Timer? _unpairInitialTimer;
 
   // ------------------------------------------------------------ 生命周期
 
@@ -132,8 +137,11 @@ class LittleLawEngine {
     bool upnpEnabled = false,
     bool encryptFilesAtRest = false,
   }) async {
-    final identity = await Identity.loadOrCreate(dataDir,
-        deviceName: deviceName, deviceModel: deviceModel);
+    final identity = await Identity.loadOrCreate(
+      dataDir,
+      deviceName: deviceName,
+      deviceModel: deviceModel,
+    );
 
     final store = Store()..open('$dataDir/littlelaw.db');
     SyncEngine? sync;
@@ -141,177 +149,203 @@ class LittleLawEngine {
     TransferManager? transfer;
     Server? server;
     try {
-    // 引擎注入本机 ID(群收件人过滤)。
-    store.selfDeviceId = identity.deviceId;
-    sync = SyncEngine(identity: identity, store: store);
-    pairing = PairingManager(
-      identity: identity,
-      store: store,
-      grpcPort: grpcPort,
-    );
-    // 落盘加密(可选):收到的文件以密文按设备/类型分目录存放。
-    final vault =
-        encryptFilesAtRest ? await FileVault.open(dataDir) : null;
-    transfer = TransferManager(
-      identity: identity,
-      store: store,
-      sync: sync,
-      inboxDir: '$dataDir/inbox',
-      autoAcceptFiles: autoAcceptFiles,
-      vault: vault,
-    );
-
-    try {
-      server = await serveEngine(
+      // 引擎注入本机 ID(群收件人过滤)。
+      store.selfDeviceId = identity.deviceId;
+      sync = SyncEngine(identity: identity, store: store);
+      pairing = PairingManager(
         identity: identity,
-        services: [pairing, sync, transfer],
-        port: grpcPort,
+        store: store,
+        grpcPort: grpcPort,
       );
-    } on SocketException {
-      // 固定端口被占用(如同机第二个实例):退化为系统分配端口。
-      // 发现报文携带实际端口,不影响互通。
-      server = await serveEngine(
+      // 落盘加密(可选):收到的文件以密文按设备/类型分目录存放。
+      final vault = encryptFilesAtRest ? await FileVault.open(dataDir) : null;
+      transfer = TransferManager(
         identity: identity,
-        services: [pairing, sync, transfer],
-        port: 0,
+        store: store,
+        sync: sync,
+        inboxDir: '$dataDir/inbox',
+        autoAcceptFiles: autoAcceptFiles,
+        vault: vault,
       );
-    }
-    final boundPort = server.port ?? grpcPort;
-    // 实际绑定端口回填:47520 被占退化为随机端口时,配对广播的 myInfo.port
-    // 必须是真实端口(旧版仍指 47520,对端会存错端口导致通知送达错端口)。
-    pairing.grpcPort = boundPort;
 
-    final discovery = DiscoveryService(
-      identity: identity,
-      grpcPort: boundPort,
-      discoveryPort: discoveryPort,
-      extraTargets: discoveryTargets,
-      includeLoopbackScan: includeLoopbackScan,
-    );
-
-    final engine = LittleLawEngine._(
-      identity: identity,
-      store: store,
-      discovery: discovery,
-      pairing: pairing,
-      sync: sync,
-      transfer: transfer,
-      grpcPort: boundPort,
-      server: server,
-      dataDir: dataDir,
-    );
-
-    // 解绑联动:清会话/信任后断开残留链路 + 发 PeerRemoved 事件
-    //(旧版解绑不发任何事件,桌面会话列表残留到重启)。
-    pairing.onPeerRemoved = (deviceId) {
-      engine.sync.forceDisconnect(deviceId);
-      engine.sync.emitLocal(PeerRemoved(deviceId));
-    };
-    // 链路建立时补发挂起的解绑通知(对端当时离线)。
-    sync.onSessionUp = engine._flushUnpairOutbox;
-    // 收到对端解绑通知:清本地信任/会话并落墓碑(幂等)。
-    sync.onUnpairNotice = pairing.applyRemoteUnpair;
-
-    transfer.start();
-
-    // 资料/头像同步接线:会话建立互推 + 变更广播;收到即落盘并通知 UI。
-    // 头像双档:me.png = 原图(本机显示,不压缩);me.sync.png = 同步档
-    // (≤96KB,传输用)——压缩发生在【设置头像时】(app 层生成 sync 档),
-    // 互传时直接读档,接收端展示发送方的 sync 档。
-    sync.profileProvider = () {
       try {
-        final f = File('${engine.avatarDir}/me.sync.png');
-        if (f.existsSync() && f.lengthSync() <= 96 * 1024) {
-          return pb.ProfileUpdate(
-              deviceName: identity.deviceName,
-              avatarPng: f.readAsBytesSync());
-        }
-      } catch (_) {}
-      return pb.ProfileUpdate(deviceName: identity.deviceName);
-    };
-    sync.onProfileUpdate = (peerId, profile) {
-      if (profile.deviceName.isNotEmpty) {
-        store.updatePeerName(peerId, profile.deviceName);
+        server = await serveEngine(
+          identity: identity,
+          services: [pairing, sync, transfer],
+          port: grpcPort,
+        );
+      } on SocketException {
+        // 固定端口被占用(如同机第二个实例):退化为系统分配端口。
+        // 发现报文携带实际端口,不影响互通。
+        server = await serveEngine(
+          identity: identity,
+          services: [pairing, sync, transfer],
+          port: 0,
+        );
       }
-      if (profile.avatarPng.isNotEmpty) {
+      final boundPort = server.port ?? grpcPort;
+      // 实际绑定端口回填:47520 被占退化为随机端口时,配对广播的 myInfo.port
+      // 必须是真实端口(旧版仍指 47520,对端会存错端口导致通知送达错端口)。
+      pairing.grpcPort = boundPort;
+
+      final discovery = DiscoveryService(
+        identity: identity,
+        grpcPort: boundPort,
+        discoveryPort: discoveryPort,
+        extraTargets: discoveryTargets,
+        includeLoopbackScan: includeLoopbackScan,
+      );
+
+      final engine = LittleLawEngine._(
+        identity: identity,
+        store: store,
+        discovery: discovery,
+        pairing: pairing,
+        sync: sync,
+        transfer: transfer,
+        grpcPort: boundPort,
+        server: server,
+        dataDir: dataDir,
+      );
+
+      // 解绑联动:清会话/信任与收件附件后断开残留链路，发出带上下文的
+      // PeerRemoved，让移动端和桌面端立即关闭正在查看的聊天。
+      pairing.onPeerDataWipe = (_, messages) {
+        transfer?.purgeLocalMessageFiles(messages);
+      };
+      pairing.onPeerRemoved = (deviceId, deviceName, remote) {
+        engine.sync.forceDisconnect(deviceId);
+        engine.sync.resetPeerSyncState(deviceId);
+        engine.sync.emitLocal(
+          PeerRemoved(deviceId, peerName: deviceName, remote: remote),
+        );
+      };
+      // 链路建立时补发挂起的解绑通知(对端当时离线)。
+      sync.onSessionUp = engine._flushUnpairOutbox;
+      // 收到对端解绑通知:清本地信任/会话并落墓碑(幂等)。
+      sync.onUnpairNotice = pairing.applyRemoteUnpair;
+
+      transfer.start();
+
+      // 资料/头像同步接线:会话建立互推 + 变更广播;收到即落盘并通知 UI。
+      // 头像双档:me.png = 原图(本机显示,不压缩);me.sync.png = 同步档
+      // (≤96KB,传输用)——压缩发生在【设置头像时】(app 层生成 sync 档),
+      // 互传时直接读档,接收端展示发送方的 sync 档。
+      sync.profileProvider = () {
         try {
-          final f = File(engine.peerAvatarPath(peerId));
-          f.parent.createSync(recursive: true);
-          f.writeAsBytesSync(profile.avatarPng);
+          final f = File('${engine.avatarDir}/me.sync.png');
+          if (f.existsSync() && f.lengthSync() <= 96 * 1024) {
+            return pb.ProfileUpdate(
+              deviceName: identity.deviceName,
+              avatarPng: f.readAsBytesSync(),
+            );
+          }
         } catch (_) {}
-      }
-      engine.sync.emitLocal(ProfileUpdated(peerId));
-    };
-    sync.onGroupAvatar = (groupId, png) {
-      try {
-        final f = File(engine.groupAvatarPath(groupId));
-        f.parent.createSync(recursive: true);
-        f.writeAsBytesSync(png);
-      } catch (_) {}
-    };
-
-    // 可选:挂接中转服务器(离线邮箱兜底 + presence + 信令)。
-    if (rendezvousUrl != null && rendezvousUrl.isNotEmpty) {
-      // UPnP 端口映射(可选):获得公网直连端点,注册时上报。
-      String? endpoint;
-      if (upnpEnabled) {
-        final mapped = await engine._upnp.mapPort(boundPort,
-            timeout: const Duration(seconds: 4));
-        if (mapped != null) {
-          endpoint = '${mapped.host}:${mapped.port}';
+        return pb.ProfileUpdate(deviceName: identity.deviceName);
+      };
+      sync.onProfileUpdate = (peerId, profile) {
+        if (profile.deviceName.isNotEmpty) {
+          store.updatePeerName(peerId, profile.deviceName);
         }
-      }
-      final rc = RendezvousClient(
+        if (profile.avatarPng.isNotEmpty) {
+          try {
+            final f = File(engine.peerAvatarPath(peerId));
+            f.parent.createSync(recursive: true);
+            f.writeAsBytesSync(profile.avatarPng);
+          } catch (_) {}
+        }
+        engine.sync.emitLocal(ProfileUpdated(peerId));
+      };
+      sync.onGroupAvatar = (groupId, png) {
+        try {
+          final f = File(engine.groupAvatarPath(groupId));
+          f.parent.createSync(recursive: true);
+          f.writeAsBytesSync(png);
+        } catch (_) {}
+      };
+
+      // 可选:挂接中转服务器(离线邮箱兜底 + presence + 信令)。
+      if (rendezvousUrl != null && rendezvousUrl.isNotEmpty) {
+        // UPnP 端口映射(可选):获得公网直连端点,注册时上报。
+        String? endpoint;
+        if (upnpEnabled) {
+          final mapped = await engine._upnp.mapPort(
+            boundPort,
+            timeout: const Duration(seconds: 4),
+          );
+          if (mapped != null) {
+            endpoint = '${mapped.host}:${mapped.port}';
+          }
+        }
+        final rc = RendezvousClient(
           identity: identity,
           store: store,
           url: rendezvousUrl,
-          endpoint: endpoint);
-      sync.attachRendezvous(rc);
-      pairing.onPeersChanged = rc.subscribePeers;
-      // 受邀方应答经服务器推回:回退用邀请令牌解密,统一走 WebRTC 应用路径。
-      // 受邀方侧:应答加密用扫码得到的 offer 令牌(邀请方尚未入账受邀方,
-      // 轮换令牌解不开)。
-      rc.fallbackTokenProvider = () =>
-          engine.pairing.pendingRemoteOfferToken ??
-          engine.pairing.pendingDeliveryToken;
-      rc.pairAnswers.listen(engine.pairing.noteRemoteAnswer);
-      // presence 离线 → 断开半开链路。加 15s 流量护栏:服务器连接抖动
-      // (对端重连瞬间)不误杀仍在传数据的链路。
-      engine._peerOfflineSub = rc.peerOffline.listen((deviceId) {
-        if (store.getPeer(deviceId) != null &&
-            engine.sync.peerIdleMs(deviceId) > 15 * 1000) {
-          engine.sync.forceDisconnect(deviceId);
+          endpoint: endpoint,
+        );
+        sync.attachRendezvous(rc);
+        pairing.onPeersChanged = rc.subscribePeers;
+        // 受邀方应答经服务器推回:回退用邀请令牌解密,统一走 WebRTC 应用路径。
+        // 受邀方侧:应答加密用扫码得到的 offer 令牌(邀请方尚未入账受邀方,
+        // 轮换令牌解不开)。
+        rc.fallbackTokenProvider = () =>
+            engine.pairing.pendingRemoteOfferToken ??
+            engine.pairing.pendingDeliveryToken;
+        rc.pairAnswers.listen(engine.pairing.noteRemoteAnswer);
+        // presence 离线 → 断开半开链路。加 15s 流量护栏:服务器连接抖动
+        // (对端重连瞬间)不误杀仍在传数据的链路。
+        engine._peerOfflineSub = rc.peerOffline.listen((deviceId) {
+          if (store.getPeer(deviceId) != null &&
+              engine.sync.peerIdleMs(deviceId) > 15 * 1000) {
+            engine.sync.forceDisconnect(deviceId);
+          }
+        });
+        rc.start();
+        engine.rendezvous = rc;
+      }
+
+      // 发现到可信设备 → 刷新地址并确保会话在线。
+      // 已配对设备的宣告指纹必须与本地信任记录一致(防冒充已配对身份:
+      // 同 deviceId + 不同证书的报文直接忽略;空指纹同样丢弃——
+      // v2 协议宣告必带签名指纹,空值只可能是伪造或损坏)。
+      engine._discoverySub = discovery.devices.listen((d) {
+        final peer = store.getPeer(d.deviceId);
+        if (peer != null) {
+          if (d.info.certFingerprint != peer.certFingerprint) {
+            return;
+          }
+          engine.sync.notePeerAddress(peer, d.host, d.port);
+        } else if (store.unpairOutbox().any((e) => e.deviceId == d.deviceId)) {
+          // 已解绑但通知没送达:用最新地址补发(地址会随 DHCP/换网变化)。
+          store.updateUnpairHost(d.deviceId, d.host, d.port);
+          unawaited(pairing?.flushUnpairOutbox() ?? Future.value());
         }
       });
-      rc.start();
-      engine.rendezvous = rc;
-    }
 
-    // 发现到可信设备 → 刷新地址并确保会话在线。
-    // 已配对设备的宣告指纹必须与本地信任记录一致(防冒充已配对身份:
-    // 同 deviceId + 不同证书的报文直接忽略;空指纹同样丢弃——
-    // v2 协议宣告必带签名指纹,空值只可能是伪造或损坏)。
-    engine._discoverySub = discovery.devices.listen((d) {
-      final peer = store.getPeer(d.deviceId);
-      if (peer != null) {
-        if (d.info.certFingerprint != peer.certFingerprint) {
-          return;
-        }
-        engine.sync.notePeerAddress(peer, d.host, d.port);
-      }
-    });
+      // 设备从局域网消失(报文超时):不在此处拆链——在线判定统一交给
+      // 引擎的"半开链路空闲清扫"(40s 无来信才断):组播被限流但 TCP 仍
+      // 有流量时不误杀(避免状态横跳),真下线(无任何流量)则及时转离线。
+      engine._discoveryExpiredSub = discovery.expiredDevices.listen((_) {});
 
-    // 设备从局域网消失(报文超时):不在此处拆链——在线判定统一交给
-    // 引擎的"半开链路空闲清扫"(40s 无来信才断):组播被限流但 TCP 仍
-    // 有流量时不误杀(避免状态横跳),真下线(无任何流量)则及时转离线。
-    engine._discoveryExpiredSub = discovery.expiredDevices.listen((_) {});
-
-    await discovery.start();
-    // 接收看门狗的"应有流量"判定:有已配对设备时,发现层 90s 完全
-    // 静默即判 socket 聋、主动重建(孤立设备静默属正常,不触发)。
-    discovery.expectTraffic = () => store.allPeers().isNotEmpty;
-    sync.bootstrapSessions();
-    return engine;
+      // 发现层在引擎与配对服务就绪后启动:UDP 失败只降级发现,
+      // 由 discovery 自己持续重试,不阻塞聊天/配对主流程。
+      await discovery.start();
+      // 接收看门狗的"应有流量"判定:有已配对设备时,发现层 90s 完全
+      // 静默即判 socket 聋、主动重建(孤立设备静默属正常,不触发)。
+      discovery.expectTraffic = () => store.allPeers().isNotEmpty;
+      sync.bootstrapSessions();
+      // 解绑出箱:启动后与每 60s 主动补发一次(对方离线时唯一可靠路径)。
+      engine._unpairRetryTimer?.cancel();
+      engine._unpairInitialTimer?.cancel();
+      engine._unpairInitialTimer = Timer(
+        const Duration(seconds: 8),
+        () => unawaited(pairing?.flushUnpairOutbox() ?? Future.value()),
+      );
+      engine._unpairRetryTimer = Timer.periodic(
+        const Duration(seconds: 60),
+        (_) => unawaited(pairing?.flushUnpairOutbox() ?? Future.value()),
+      );
+      return engine;
     } catch (e) {
       // 启动失败:统一回收已创建的资源(库句柄/半初始化 server),不留泄漏。
       try {
@@ -334,6 +368,8 @@ class LittleLawEngine {
   }
 
   Future<void> dispose() async {
+    _unpairRetryTimer?.cancel();
+    _unpairInitialTimer?.cancel();
     await _discoverySub?.cancel();
     await _discoveryExpiredSub?.cancel();
     await _peerOfflineSub?.cancel();
@@ -390,8 +426,12 @@ class LittleLawEngine {
 
   /// 向发现的设备发起配对。返回结果含 PIN,需与对端弹窗核对。
   Future<PairResult> requestPair(DiscoveredDevice device) =>
-      pairing.requestPairWith(device.host, device.port,
-          targetDeviceId: device.info.deviceId);
+      pairing.requestPairWith(
+        device.host,
+        device.port,
+        targetDeviceId: device.info.deviceId,
+        expectedFingerprint: device.info.certFingerprint,
+      );
 
   /// 取消挂起的配对请求(发起方主动取消;对方会收到"拒绝",双方不入账)。
   Future<void> cancelPairRequest(String targetDeviceId) =>
@@ -447,21 +487,26 @@ class LittleLawEngine {
 
   /// (受邀方)把 answer 引导包自动回传给邀请方(地址可达时免手动粘贴)。
   /// [inviterFingerprint] 来自 offer 引导包,回传连接 pin 到它。
-  Future<void> deliverAnswerTo(String host, int port, String answerBlob,
-          String inviterFingerprint) =>
-      pairing.deliverAnswerTo(host, port, answerBlob, inviterFingerprint);
+  Future<void> deliverAnswerTo(
+    String host,
+    int port,
+    String answerBlob,
+    String inviterFingerprint,
+  ) => pairing.deliverAnswerTo(host, port, answerBlob, inviterFingerprint);
 
   /// (受邀方)经指定中转服务器一次性回传配对应答(本机未配置服务器时用)。
   Future<void> deliverPairAnswerOnce(
-          String rendezvousUrl, String toPeerId, String answerBlob) =>
-      RendezvousClient.deliverPairAnswerOnce(
-        identity: identity,
-        store: store,
-        rendezvousUrl: rendezvousUrl,
-        toPeerId: toPeerId,
-        answerBlob: answerBlob,
-        offerToken: pairing.pendingDeliveryToken,
-      );
+    String rendezvousUrl,
+    String toPeerId,
+    String answerBlob,
+  ) => RendezvousClient.deliverPairAnswerOnce(
+    identity: identity,
+    store: store,
+    rendezvousUrl: rendezvousUrl,
+    toPeerId: toPeerId,
+    answerBlob: answerBlob,
+    offerToken: pairing.pendingDeliveryToken,
+  );
 
   /// 开启免 PIN 配对窗口,返回二维码/NFC 用的局域网载荷字符串(2 分钟有效)。
   /// 载荷内含本机全部局域网地址候选与一次性 tap 令牌。
@@ -500,7 +545,11 @@ class LittleLawEngine {
       if (port == null) continue;
       try {
         return await pairing.pairViaTap(
-            host, port, payload.tapToken, payload.fingerprint);
+          host,
+          port,
+          payload.tapToken,
+          payload.fingerprint,
+        );
       } catch (e) {
         lastError = e; // 尝试下一个地址候选
       }
@@ -511,13 +560,15 @@ class LittleLawEngine {
   /// 注册外部传输链路(WebRTC DataChannel 等,由 app 层建立并鉴权后挂载)。
   /// 返回的 sink 用于向对端发送信封。
   StreamController<pb.Envelope> attachExternalTransport(
-          String peerId, Stream<pb.Envelope> incoming) =>
-      sync.attachExternalTransport(peerId, incoming);
+    String peerId,
+    Stream<pb.Envelope> incoming,
+  ) => sync.attachExternalTransport(peerId, incoming);
 
   /// 断开外部传输链路。
   void detachExternalTransport(
-          String peerId, StreamController<pb.Envelope> sink) =>
-      sync.detachExternalTransport(peerId, sink);
+    String peerId,
+    StreamController<pb.Envelope> sink,
+  ) => sync.detachExternalTransport(peerId, sink);
 
   // ------------------------------------------------------------ 聊天
 
@@ -527,9 +578,11 @@ class LittleLawEngine {
   Future<Message> sendFile(String peerId, String filePath, {int? kind}) =>
       transfer.sendFileTo(peerId, filePath, kind: kind);
 
-  Future<void> deleteMessages(String peerId, List<String> msgIds,
-          {bool clearAll = false}) =>
-      sync.deleteMessages(peerId, msgIds, clearAll: clearAll);
+  Future<void> deleteMessages(
+    String peerId,
+    List<String> msgIds, {
+    bool clearAll = false,
+  }) => sync.deleteMessages(peerId, msgIds, clearAll: clearAll);
 
   /// 彻底移除 1:1 会话(含墓碑会话):删除消息与会话行,列表不再显示。
   Future<void> removeConversation(String peerId) async {
@@ -555,13 +608,20 @@ class LittleLawEngine {
 
   bool isOnline(String peerId) => sync.isOnline(peerId);
 
-  String convIdOf(String peerId) =>
-      Store.convIdFor(identity.deviceId, peerId);
+  String convIdOf(String peerId) => Store.convIdFor(identity.deviceId, peerId);
 
-  List<Message> loadMessages(String peerId,
-      {int limit = 200, int? beforeLamport}) {
-    return store.listMessages(convIdOf(peerId),
-        limit: limit, beforeLamport: beforeLamport);
+  List<Message> loadMessages(
+    String peerId, {
+    int limit = 200,
+    int? beforeLamport,
+    Message? beforeMessage,
+  }) {
+    return store.listMessages(
+      convIdOf(peerId),
+      limit: limit,
+      beforeLamport: beforeLamport,
+      beforeMessage: beforeMessage,
+    );
   }
 
   /// 手动添加设备(输入 IP 直接探测)。
@@ -607,7 +667,9 @@ class LittleLawEngine {
   /// (互传档,由 app 层在设置时压缩生成;缺省原样落档)。
   Future<void> setMyAvatar(List<int> pngBytes, {List<int>? syncBytes}) async {
     if (pngBytes.length > 8 * 1024 * 1024) {
-      throw StateError('头像原图过大(${(pngBytes.length / 1048576).toStringAsFixed(1)}MB)');
+      throw StateError(
+        '头像原图过大(${(pngBytes.length / 1048576).toStringAsFixed(1)}MB)',
+      );
     }
     final dir0 = File(myAvatarPath()).parent;
     if (!dir0.existsSync()) await dir0.create(recursive: true);
@@ -631,15 +693,19 @@ class LittleLawEngine {
 
   /// 设置群头像:原图落 group_<id>.png,[syncBytes] 为扇出档
   /// (设置时压缩生成)。
-  Future<void> setGroupAvatar(String groupId, List<int> pngBytes,
-      {List<int>? syncBytes}) async {
+  Future<void> setGroupAvatar(
+    String groupId,
+    List<int> pngBytes, {
+    List<int>? syncBytes,
+  }) async {
     final g = store.getGroup(groupId);
     if (g == null) return;
     final dir0 = File(groupAvatarPath(groupId)).parent;
     if (!dir0.existsSync()) await dir0.create(recursive: true);
     await File(groupAvatarPath(groupId)).writeAsBytes(pngBytes);
-    await File(groupAvatarSyncPath(groupId))
-        .writeAsBytes(syncBytes ?? pngBytes);
+    await File(
+      groupAvatarSyncPath(groupId),
+    ).writeAsBytes(syncBytes ?? pngBytes);
     sync.broadcastGroupSync(g, avatarPng: syncBytes ?? pngBytes);
   }
 
@@ -703,8 +769,7 @@ class LittleLawEngine {
       memberIds: g.memberIds,
     );
     store.insertGroup(updated);
-    sync.broadcastGroupSync(updated,
-        avatarPng: _groupAvatarBytes(groupId));
+    sync.broadcastGroupSync(updated, avatarPng: _groupAvatarBytes(groupId));
   }
 
   /// 拉人入群:更新定义并扇出(新成员额外直推)。
@@ -719,8 +784,11 @@ class LittleLawEngine {
       memberIds: next,
     );
     store.insertGroup(updated);
-    sync.broadcastGroupSync(updated,
-        extraTargets: ids.toSet(), avatarPng: _groupAvatarBytes(groupId));
+    sync.broadcastGroupSync(
+      updated,
+      extraTargets: ids.toSet(),
+      avatarPng: _groupAvatarBytes(groupId),
+    );
   }
 
   /// 踢人:被移出者收到"不含自己"的定义后删除本地群与消息。
@@ -729,8 +797,7 @@ class LittleLawEngine {
     if (g == null) return;
     final removed = ids.where((id) => id != identity.deviceId).toSet();
     if (removed.isEmpty) return;
-    final next =
-        g.memberIds.where((id) => !removed.contains(id)).toList();
+    final next = g.memberIds.where((id) => !removed.contains(id)).toList();
     final updated = Group(
       id: groupId,
       name: g.name,
@@ -738,16 +805,18 @@ class LittleLawEngine {
       memberIds: next,
     );
     store.insertGroup(updated);
-    sync.broadcastGroupSync(updated,
-        extraTargets: removed, avatarPng: _groupAvatarBytes(groupId));
+    sync.broadcastGroupSync(
+      updated,
+      extraTargets: removed,
+      avatarPng: _groupAvatarBytes(groupId),
+    );
   }
 
   /// 退群:本地删定义保留历史,其余成员收到更新。
   void leaveGroup(String groupId) {
     final g = store.getGroup(groupId);
     if (g == null) return;
-    final next =
-        g.memberIds.where((id) => id != identity.deviceId).toList();
+    final next = g.memberIds.where((id) => id != identity.deviceId).toList();
     if (next.isEmpty) {
       dissolveGroup(groupId); // 只剩自己:直接解散
       return;
@@ -780,6 +849,7 @@ class LittleLawEngine {
   /// 设置/取消表情回应(emoji 空串=取消)。
   void setReaction(String convKey, String msgId, String emoji) =>
       sync.setReaction(convKey, msgId, emoji);
+
   /// 重发消息:文本/自己发的文件重推元数据;收到的文件消息触发重新拉取。
   Future<void> resendMessage(String msgId) async {
     final m = store.getMessage(msgId);
@@ -790,9 +860,11 @@ class LittleLawEngine {
         final convKey = m.convId.startsWith('g:')
             ? m.convId.substring(2)
             : m.convId
-                .split(':')
-                .firstWhere((p) => p != identity.deviceId,
-                    orElse: () => m.convId.split(':').first);
+                  .split(':')
+                  .firstWhere(
+                    (p) => p != identity.deviceId,
+                    orElse: () => m.convId.split(':').first,
+                  );
         await transfer.receiveFile(convKey, m);
       }
       return;
@@ -806,13 +878,24 @@ class LittleLawEngine {
 
   /// 发送语音消息(1:1)。
   Future<Message> sendVoice(String peerId, String filePath, int durationMs) =>
-      transfer.sendFileTo(peerId, filePath,
-          kind: Message.kindVoice, durationMs: durationMs);
+      transfer.sendFileTo(
+        peerId,
+        filePath,
+        kind: Message.kindVoice,
+        durationMs: durationMs,
+      );
 
   /// 发送语音消息(群)。
-  Future<Message> sendGroupVoice(String groupId, String filePath, int durationMs) =>
-      transfer.sendGroupFileTo(groupId, filePath,
-          kind: Message.kindVoice, durationMs: durationMs);
+  Future<Message> sendGroupVoice(
+    String groupId,
+    String filePath,
+    int durationMs,
+  ) => transfer.sendGroupFileTo(
+    groupId,
+    filePath,
+    kind: Message.kindVoice,
+    durationMs: durationMs,
+  );
 
   /// 群剪贴板同步(扇出)。
   void sendGroupClipboard(String groupId, String text) =>
@@ -828,19 +911,35 @@ class LittleLawEngine {
   Future<Message> sendGroupFile(String groupId, String filePath) =>
       transfer.sendGroupFileTo(groupId, filePath);
 
-  Future<Message> sendGroupFileAs(String groupId, String filePath,
-          {required int kind, int durationMs = 0}) =>
-      transfer.sendGroupFileTo(groupId, filePath,
-          kind: kind, durationMs: durationMs);
+  Future<Message> sendGroupFileAs(
+    String groupId,
+    String filePath, {
+    required int kind,
+    int durationMs = 0,
+  }) => transfer.sendGroupFileTo(
+    groupId,
+    filePath,
+    kind: kind,
+    durationMs: durationMs,
+  );
 
-  Future<void> deleteGroupMessages(String groupId, List<String> msgIds,
-          {bool clearAll = false}) =>
-      sync.deleteGroupMessages(groupId, msgIds, clearAll: clearAll);
+  Future<void> deleteGroupMessages(
+    String groupId,
+    List<String> msgIds, {
+    bool clearAll = false,
+  }) => sync.deleteGroupMessages(groupId, msgIds, clearAll: clearAll);
 
-  List<Message> loadGroupMessages(String groupId,
-          {int limit = 200, int? beforeLamport}) =>
-      store.listMessages(Group.convIdOf(groupId),
-          limit: limit, beforeLamport: beforeLamport);
+  List<Message> loadGroupMessages(
+    String groupId, {
+    int limit = 200,
+    int? beforeLamport,
+    Message? beforeMessage,
+  }) => store.listMessages(
+    Group.convIdOf(groupId),
+    limit: limit,
+    beforeLamport: beforeLamport,
+    beforeMessage: beforeMessage,
+  );
 
   String groupConvId(String groupId) => Group.convIdOf(groupId);
 }

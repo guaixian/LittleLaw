@@ -1,13 +1,15 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'avatar.dart';
 import 'chat_page.dart';
 import 'globals.dart';
 import 'i18n.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 当前是否处于桌面三栏外壳(宽屏桌面):转发后不 push 全屏聊天页,
 /// 由外壳 _activeKey 驱动嵌入面板。
@@ -39,23 +41,17 @@ Future<void> showForwardPicker(
     ?text,
     ...?texts,
   ];
-  return showModalBottomSheet<void>(
-    context: ctx,
-    isScrollControlled: true,
-    backgroundColor: Theme.of(ctx).colorScheme.surface,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-    ),
-    builder: (sheetCtx) => DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.6,
-      builder: (_, scrollController) => _ForwardSheet(
+  return showGlassSheet<void>(
+    ctx,
+    builder: (sheetCtx) => SizedBox(
+      height: 440,
+      child: _ForwardSheet(
         engine: engine,
         text: allTexts.isEmpty ? null : allTexts.first,
         extraTexts:
             allTexts.length > 1 ? allTexts.sublist(1) : const <String>[],
         filePaths: files.isEmpty ? null : files,
-        controller: scrollController,
+        controller: ScrollController(),
         onClose: () => Navigator.of(sheetCtx).pop(),
       ),
     ),
@@ -133,60 +129,63 @@ class _ForwardSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final p = GlassPalette.of(context);
     final peers = engine.peers;
     final groups = engine.groups;
     return ListView(
       controller: controller,
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: GlassSpace.xs),
       children: [
         Padding(
-          padding: const EdgeInsets.all(12),
-          child: Text(L10n.t('forward.title'),
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+          padding: const EdgeInsets.fromLTRB(
+              GlassSpace.sm, GlassSpace.xs, GlassSpace.sm, GlassSpace.sm),
+          child: Text(L10n.t('forward.title'), style: GlassText.title3(p)),
         ),
         for (final g in groups)
-          ListTile(
+          GlassRow(
             leading: CircleAvatar(
-              backgroundColor: scheme.primaryContainer,
-              backgroundImage:
-                  Avatars.imageOf(engine, groupId: g.id),
+              radius: 18,
+              backgroundColor: p.accentTint,
+              backgroundImage: Avatars.imageOf(engine, groupId: g.id),
               child: Avatars.imageOf(engine, groupId: g.id) == null
-                  ? Icon(Icons.groups_outlined,
-                      size: 20, color: scheme.onPrimaryContainer)
+                  ? Icon(Icons.groups_outlined, size: 18, color: p.accent)
                   : null,
             ),
-            title: Text(g.name),
-            subtitle: Text(L10n.t('devices.groupMembers', {'n': g.memberIds.length}),
-                style: const TextStyle(fontSize: 12)),
+            title: g.name,
+            subtitle: L10n.t('devices.groupMembers', {'n': g.memberIds.length}),
+            chevron: true,
             onTap: () => _sendTo(g.id, isGroup: true),
           ),
-        for (final p in peers)
-          ListTile(
+        for (final peer in peers)
+          GlassRow(
             leading: CircleAvatar(
-              backgroundColor: scheme.secondaryContainer,
-              backgroundImage:
-                  Avatars.imageOf(engine, peerId: p.deviceId),
-              child: Avatars.imageOf(engine, peerId: p.deviceId) == null
+              radius: 18,
+              backgroundColor: p.accentTint,
+              backgroundImage: Avatars.imageOf(engine, peerId: peer.deviceId),
+              child: Avatars.imageOf(engine, peerId: peer.deviceId) == null
                   ? Icon(
-                      p.platform == 'android' || p.platform == 'ios'
+                      peer.platform == 'android' || peer.platform == 'ios'
                           ? Icons.smartphone
                           : Icons.computer_outlined,
-                      size: 20,
-                      color: scheme.onSecondaryContainer,
+                      size: 18,
+                      color: p.accent,
                     )
                   : null,
             ),
-            title: Text(p.deviceName),
-            subtitle: Text(
-                p.deviceModel.isNotEmpty ? p.deviceModel : p.platform,
-                style: const TextStyle(fontSize: 12)),
-            onTap: () => _sendTo(p.deviceId, isGroup: false),
+            title: peer.deviceName,
+            subtitle: peer.deviceModel.isNotEmpty
+                ? peer.deviceModel
+                : peer.platform,
+            chevron: true,
+            onTap: () => _sendTo(peer.deviceId, isGroup: false),
           ),
         if (peers.isEmpty && groups.isEmpty)
           Padding(
-            padding: const EdgeInsets.all(24),
-            child: Center(child: Text(L10n.t('forward.empty'))),
+            padding: const EdgeInsets.all(GlassSpace.xxl),
+            child: Center(
+              child: Text(L10n.t('forward.empty'),
+                  style: GlassText.caption(p)),
+            ),
           ),
       ],
     );

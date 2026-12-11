@@ -63,8 +63,17 @@ NoServer 架构:没有中心服务器,**每个设备既是服务端又是客户�
 
 ### 界面与主题
 
-- **统一设计系统**:圆角卡片 + 渐变点缀 + Material 线性图标(无 emoji),
-  所有页面共享同一套组件语言(`app/lib/theme/app_theme.dart`);
+- **统一设计系统(液态玻璃)**:一套 design token(`app/lib/theme/glass_tokens.dart`)
+  驱动全站颜色/字号/圆角/间距;组件库 `app/lib/widgets/glass.dart` 提供玻璃卡、
+  分组列表、胶囊导航、Sheet、按钮等;页面不再写死样式。迁移说明见
+  `docs/glass-migration.md`;
+- **iOS 27 观感**:大标题(34pt)、分组卡(24 圆角 + 发丝分隔线)、
+  浮层(四边内缩 10、圆角 34)、底部胶囊 Tab Bar(选中 46pt 胶囊)、
+  宽屏切顶部胶囊 + 内容限宽 960 居中;
+- **真·液态玻璃**:Android / iOS / macOS 使用 `liquid_glass_renderer`
+  (折射 + 霜化 + 方向高光 + 描边,需 Flutter GPU,平台开关已配置);
+  Windows / Linux / Web 使用 `BackdropFilter` 回退玻璃面(桌面 FakeGlass
+  有明显采样色带,故按平台回退)。设置页可一键「降低视觉特效」关闭实时层;
 - **底部导航三段式**:设备(配对/发现卡片流)/ 连接(四种连接方式)/ 我的
   (身份卡、主题、设置);
 - **主题皮肤**:6 套内置配色(薄荷汽水/橘子汽水/蓝莓气泡/葡萄碎冰/白桃乌龙/
@@ -216,6 +225,9 @@ macOS 版(.dmg/.zip)**未购买苹果开发者签名**,首次打开会提示"无
 (AltStore / Xcode)。要官方免警告安装需 Apple 开发者账号($99/年)做签名+公证。
 
 ## 构建与运行
+
+> 需要 **Flutter 3.50.2+ / Dart 3.14.2+**(液态玻璃渲染器要求 Flutter ≥3.47,
+> Material 已迁移到 `material_ui`/`cupertino_ui`)。
 
 ### Windows / Linux / macOS(桌面端)
 

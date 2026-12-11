@@ -2,36 +2,43 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart'
+    show GlobalWidgetsLocalizations;
+import 'package:cupertino_ui/cupertino_ui.dart'
+    show GlobalCupertinoLocalizations;
 import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'adaptive_shell.dart';
+import 'avatar.dart';
 import 'backup.dart';
 import 'call.dart';
 import 'call_page.dart';
 import 'chat_page.dart';
 import 'device_info.dart';
-import 'adaptive_shell.dart';
-import 'avatar.dart';
 import 'globals.dart';
-import 'i18n.dart';
 import 'group_create_page.dart';
 import 'hotspot_page.dart';
+import 'i18n.dart';
 import 'intro_page.dart';
-import 'search_page.dart';
+import 'message_notifications.dart';
 import 'push_wake.dart';
 import 'quick_pair_page.dart';
 import 'remote_pair_page.dart';
+import 'search_page.dart';
 import 'settings_page.dart';
 import 'share_handler.dart';
 import 'share_out.dart';
 import 'theme/app_theme.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'updater.dart';
 import 'webrtc_link.dart';
+import 'widgets/glass.dart';
 
 /// 命令行参数(便于同机多实例测试):
 ///   littlelaw.exe --data-dir C:\tmp\ll2 --name 测试机2
@@ -41,8 +48,6 @@ String? _argDeviceName;
 /// 全局引擎单例。
 LittleLawEngine? _engine;
 
-
-
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized(); // 视频播放
@@ -51,6 +56,7 @@ Future<void> main(List<String> args) async {
     if (args[i] == '--name') _argDeviceName = args[i + 1];
   }
   await themeController.load();
+  await glassEffects.load(); // 性能模式偏好
   await L10n.load(); // 语言设置(跟随系统/中文/English)
   runApp(const LittleLawApp());
 }
@@ -60,24 +66,40 @@ class LittleLawApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: themeController,
-      builder: (context, _) => MaterialApp(
-        title: 'LittleLaw',
-        debugShowCheckedModeBanner: false,
-        navigatorKey: navigatorKey,
-        scaffoldMessengerKey: rootScaffoldMessengerKey,
-        theme: themeController.light(),
-        darkTheme: themeController.dark(),
-        themeMode: themeController.mode,
-        locale: L10n.localeOf(context),
-        supportedLocales: const [Locale('zh'), Locale('en')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        home: const BootPage(),
+    return GlassEffectsScope(
+      effects: glassEffects,
+      child: AnimatedBuilder(
+        animation: themeController,
+        builder: (context, _) => MaterialApp(
+          title: 'LittleLaw',
+          debugShowCheckedModeBanner: false,
+          navigatorKey: navigatorKey,
+          scaffoldMessengerKey: rootScaffoldMessengerKey,
+          theme: themeController.light(),
+          darkTheme: themeController.dark(),
+          themeMode: themeController.mode,
+          locale: L10n.localeOf(context),
+          supportedLocales: const [Locale('zh'), Locale('en')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          // 限制系统字号缩放:0.9 ~ 1.2,防止仪表盘/表格被撑破。
+          builder: (context, child) {
+            final mq = MediaQuery.of(context);
+            return MediaQuery(
+              data: mq.copyWith(
+                textScaler: mq.textScaler.clamp(
+                  minScaleFactor: 0.9,
+                  maxScaleFactor: 1.2,
+                ),
+              ),
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
+          home: const BootPage(),
+        ),
       ),
     );
   }
@@ -96,6 +118,7 @@ class BootPage extends StatefulWidget {
 
 class _BootPageState extends State<BootPage> {
   String? _error;
+  StreamSubscription<String>? _rcErrSub;
 
   @override
   void initState() {
@@ -158,8 +181,11 @@ class _BootPageState extends State<BootPage> {
         final src = Directory(srcPath);
         if (!File('${src.path}\\littlelaw.db').existsSync()) continue;
         for (final e in src.listSync(recursive: false)) {
-          final name =
-              e.path.split(Platform.pathSeparator).last.split('/').last;
+          final name = e.path
+              .split(Platform.pathSeparator)
+              .last
+              .split('/')
+              .last;
           if (name == 'tmp') continue;
           try {
             await e.rename('$target\\$name');
@@ -212,15 +238,15 @@ class _BootPageState extends State<BootPage> {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.getBool('intro_done') == true) return;
-      await prefs.setBool('intro_done', true);
       final ctx = navigatorKey.currentContext;
-      if (ctx == null) return;
-      if (!ctx.mounted) return;
-      await Navigator.of(ctx).push(MaterialPageRoute(
-        builder: (_) => IntroPage(
-          onDone: () => Navigator.of(ctx).pop(),
+      if (ctx == null || !ctx.mounted) return;
+      await Navigator.of(ctx).push(
+        MaterialPageRoute(
+          builder: (_) => IntroPage(onDone: () => Navigator.of(ctx).pop()),
         ),
-      ));
+      );
+      // 真正看完/跳过之后才落标记:中途异常不会让引导永久消失。
+      await prefs.setBool('intro_done', true);
     } catch (_) {}
   }
 
@@ -249,6 +275,10 @@ class _BootPageState extends State<BootPage> {
       final iceServers = await SettingsPage.loadIceServers();
       final rtc = WebRtcLinkManager(engine: engine, iceServers: iceServers)
         ..start();
+      // TURN 凭据同时供 WebRTC 链路与音视频通话使用(旧版只配了链路,
+      // 通话在 CGNAT 下会因没有 TURN 中继而静默失败)。
+      final turn = await SettingsPage.loadTurnCredentials();
+      rtc.configureTurn(username: turn.$1, credential: turn.$2);
       if (!mounted) return;
       setState(() {
         _engine = engine;
@@ -259,12 +289,24 @@ class _BootPageState extends State<BootPage> {
       PushWake.attach(engine); // FCM 离线推送唤醒(可选,无配置自动禁用)
       // 旧头像超 96KB 会被引擎拒发(对端收不到):启动时自动压缩并重广播。
       unawaited(Avatars.ensureMyAvatarSendable(engine));
+      // 中转服务器错误(认证失败/邮箱满/对端离线等)过去只进流没人消费,
+      // 用户完全无感。这里统一节流提示一次。
+      _rcErrSub?.cancel();
+      _rcErrSub = engine.rendezvous?.errors.listen((msg) {
+        final now = DateTime.now();
+        if (_lastRendezvousToast != null &&
+            now.difference(_lastRendezvousToast!) <
+                const Duration(seconds: 30)) {
+          return;
+        }
+        _lastRendezvousToast = now;
+        showToast('中转服务器: $msg', type: ToastType.error);
+      });
       // 配对请求全局监听(移动/桌面壳都弹 PIN 核对窗)。
       _pairReqSub?.cancel();
       _pairReqSub = engine.pairRequests.listen(showPairRequestDialog);
-      // 首次使用:展示引导(一次)。
-      unawaited(_maybeShowIntro());
       final calls = CallManager(engine: engine, iceServers: iceServers)
+        ..configureTurn(username: turn.$1, credential: turn.$2)
         ..start();
       callManager = calls;
       // 来电自动弹通话页(全屏呼入界面)。
@@ -272,80 +314,85 @@ class _BootPageState extends State<BootPage> {
         if (s.state == CallState.incoming) {
           final nav = navigatorKey.currentState;
           if (nav == null) return;
-          nav.push(PageRouteBuilder(
-            opaque: false,
-            pageBuilder: (_, _, _) => CallPage(manager: calls),
-            fullscreenDialog: true,
-          ));
+          nav.push(
+            PageRouteBuilder(
+              opaque: false,
+              pageBuilder: (_, _, _) => CallPage(manager: calls),
+              fullscreenDialog: true,
+            ),
+          );
         }
       });
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const HomeShell()),
-      );
+      // 先换到主页,再叠加首次引导:顺序反了会被 pushReplacement
+      // 连引导页一起替换掉(引导永远不出现)。
+      Navigator.of(
+        context,
+      ).pushReplacement(MaterialPageRoute(builder: (_) => const HomeShell()));
+      unawaited(_maybeShowIntro());
     } catch (e) {
+      // 启动失败必须留下可诊断日志:仅显示在页面上会让远程/无显示器
+      // 环境完全无法定位(例如发现层 UDP 绑定失败)。
+      debugPrint('LittleLaw 引擎启动失败: $e');
       setState(() => _error = e.toString());
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final skin = themeController.skin;
+    final p = GlassPalette.of(context);
     return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(gradient: skin.gradient),
-        child: Center(
-          child: _error != null
-              ? Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Text('引擎启动失败:\n$_error',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.red)),
-                    ),
-                  ),
-                )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(20),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          Positioned.fill(child: GlassBackground()),
+          Center(
+            child: _error != null
+                ? ErrorPanel(message: _error!, title: '引擎启动失败')
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 96,
+                        height: 96,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: p.accentGradient,
+                          boxShadow: [
+                            BoxShadow(
+                              color: p.accent.withValues(alpha: 0.35),
+                              blurRadius: 32,
+                              offset: const Offset(0, 12),
+                            ),
+                          ],
+                        ),
+                        child: Icon(
+                          Icons.shield_outlined,
+                          size: 46,
+                          color: p.onAccent,
+                        ),
                       ),
-                      child: const Icon(Icons.shield_outlined,
-                          size: 56, color: Colors.white),
-                    ),
-                    const SizedBox(height: 20),
-                    const Text('LittleLaw',
-                        style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                            letterSpacing: 2)),
-                    const SizedBox(height: 8),
-                    const Text('端到端加密 · 设备直连',
-                        style: TextStyle(fontSize: 13, color: Colors.white70)),
-                    const SizedBox(height: 28),
-                    const SizedBox(
-                      width: 28,
-                      height: 28,
-                      child: CircularProgressIndicator(
-                          color: Colors.white, strokeWidth: 2.5),
-                    ),
-                  ],
-                ),
-        ),
+                      const SizedBox(height: GlassSpace.xxl),
+                      Text('LittleLaw', style: GlassText.largeTitle(p)),
+                      const SizedBox(height: GlassSpace.xs),
+                      Text('端到端加密 · 设备直连', style: GlassText.secondary(p)),
+                      const SizedBox(height: 32),
+                      SizedBox(
+                        width: 26,
+                        height: 26,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.4,
+                          color: p.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ],
       ),
     );
   }
 }
-
-// ---------------------------------------------------------------------------
-// 主页骨架:底部导航 设备 / 连接 / 我的
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // 全局配对流程(移动端/桌面端共用;经 navigatorKey 弹窗,任何壳下都能响应)
@@ -353,115 +400,130 @@ class _BootPageState extends State<BootPage> {
 
 StreamSubscription<PairRequestEvent>? _pairReqSub;
 
-/// 收到配对请求 → PIN 核对弹窗(BootPage 全局挂接,桌面壳也有响应)。
-void showPairRequestDialog(PairRequestEvent event) {
-  final ctx = navigatorKey.currentContext;
-  if (ctx == null) return;
-  final skin = themeController.skin;
-  showDialog<void>(
-    context: ctx,
-    barrierDismissible: false,
-    builder: (dctx) => AlertDialog(
-      scrollable: true,
-      title: Text('配对请求',
-          maxLines: 2, overflow: TextOverflow.ellipsis),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text('${event.requester.deviceName} (${event.requester.platform}) '
-              '请求与本机配对'),
-          const SizedBox(height: 20),
-          const Text('与对方设备核对 PIN 码', style: TextStyle(fontSize: 13)),
-          const SizedBox(height: 10),
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
-            decoration: BoxDecoration(
-              gradient: skin.gradient,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Text(
-              event.pin,
-              style: const TextStyle(
-                  fontSize: 34,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 8,
-                  color: Colors.white),
-            ),
-          ),
-          const SizedBox(height: 10),
-          const Text('PIN 不一致说明链路可能被监听,请拒绝',
-              style: TextStyle(color: Colors.red, fontSize: 12)),
-        ],
+/// 中转服务器错误提示节流(避免断网时刷屏)。
+DateTime? _lastRendezvousToast;
+
+/// PIN 码展示块:渐变底 + 大字距数字。
+Widget _pinBlockIn(BuildContext context, String pin) {
+  final p = GlassPalette.of(context);
+  return Container(
+    padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 12),
+    decoration: BoxDecoration(
+      gradient: p.accentGradient,
+      borderRadius: BorderRadius.circular(18),
+    ),
+    child: Text(
+      pin,
+      style: TextStyle(
+        fontSize: 34,
+        fontWeight: FontWeight.bold,
+        letterSpacing: 8,
+        color: p.onAccent,
       ),
-      actions: [
-        TextButton(
-          onPressed: () {
-            activeEngine?.respondPair(event.requestId, false);
-            Navigator.of(dctx).pop();
-          },
-          child: const Text('拒绝'),
-        ),
-        FilledButton(
-          onPressed: () {
-            activeEngine?.respondPair(event.requestId, true);
-            Navigator.of(dctx).pop();
-          },
-          child: const Text('PIN 一致,同意'),
-        ),
-      ],
     ),
   );
 }
 
+/// 收到配对请求 → PIN 核对弹窗(BootPage 全局挂接,桌面壳也有响应)。
+void showPairRequestDialog(PairRequestEvent event) {
+  final ctx = navigatorKey.currentContext;
+  if (ctx == null) return;
+  showDialog<void>(
+    context: ctx,
+    barrierDismissible: false,
+    builder: (dctx) {
+      final p = GlassPalette.of(dctx);
+      return AlertDialog(
+        scrollable: true,
+        title: const Text('配对请求'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${event.requester.deviceName} (${event.requester.platform}) 请求与本机配对',
+              textAlign: TextAlign.center,
+              style: GlassText.body(p),
+            ),
+            const SizedBox(height: GlassSpace.xl),
+            Text('与对方设备核对 PIN 码', style: GlassText.caption(p)),
+            const SizedBox(height: GlassSpace.sm),
+            _pinBlockIn(dctx, event.pin),
+            const SizedBox(height: GlassSpace.sm),
+            Text(
+              'PIN 不一致说明链路可能被监听,请拒绝',
+              textAlign: TextAlign.center,
+              style: GlassText.caption(p).copyWith(color: p.critical),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              activeEngine?.respondPair(event.requestId, false);
+              Navigator.of(dctx).pop();
+            },
+            child: const Text('拒绝'),
+          ),
+          FilledButton(
+            onPressed: () {
+              activeEngine?.respondPair(event.requestId, true);
+              Navigator.of(dctx).pop();
+            },
+            child: const Text('PIN 一致,同意'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// 主动向发现的设备发起配对(等待对方同意,显示本端 PIN)。
-Future<void> startPairFlow(DiscoveredDevice device,
-    {VoidCallback? onFinished}) async {
+Future<void> startPairFlow(
+  DiscoveredDevice device, {
+  VoidCallback? onFinished,
+}) async {
   final engine = activeEngine;
   final ctx = navigatorKey.currentContext;
   if (engine == null || ctx == null) return;
-  final skin = themeController.skin;
   final pin = engine.pinFor(device.info.certFingerprint);
   var cancelled = false;
-  showDialog<void>(
-    context: ctx,
-    barrierDismissible: true,
-    builder: (dctx) => AlertDialog(
-      scrollable: true,
-      title: Text('与 ${device.info.deviceName} 配对',
-          maxLines: 2, overflow: TextOverflow.ellipsis),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text('等待对方同意…请核对 PIN:'),
-          const SizedBox(height: 12),
-          Container(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
-            decoration: BoxDecoration(
-              gradient: skin.gradient,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Text(pin,
-                style: const TextStyle(
-                    fontSize: 34,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 8,
-                    color: Colors.white)),
+  unawaited(
+    showDialog<void>(
+      context: ctx,
+      barrierDismissible: false,
+      builder: (dctx) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          scrollable: true,
+          title: Text(
+            '与 ${device.info.deviceName} 配对',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () {
-            cancelled = true;
-            // 真正取消:B 侧挂起的请求被置为拒绝,双方都不入账。
-            unawaited(engine.cancelPairRequest(device.info.deviceId));
-            Navigator.of(dctx).pop();
-          },
-          child: const Text('取消'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '等待对方同意…请核对 PIN:',
+                style: GlassText.body(GlassPalette.of(dctx)),
+              ),
+              const SizedBox(height: GlassSpace.md),
+              _pinBlockIn(dctx, pin),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                cancelled = true;
+                // 真正取消:B 侧挂起的请求被置为拒绝,双方都不入账。
+                unawaited(engine.cancelPairRequest(device.info.deviceId));
+                Navigator.of(dctx).pop();
+              },
+              child: const Text('取消'),
+            ),
+          ],
         ),
-      ],
+      ),
     ),
   );
   final result = await engine.requestPair(device);
@@ -486,6 +548,10 @@ Future<void> startPairFlow(DiscoveredDevice device,
   onFinished?.call();
 }
 
+// ---------------------------------------------------------------------------
+// 主页骨架:设备 / 连接 / 我的(iOS 27 胶囊 Tab Bar)
+// ---------------------------------------------------------------------------
+
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 
@@ -496,15 +562,37 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   StreamSubscription? _rtcSub;
+  StreamSubscription? _peerRemovedSub;
+
+  /// 页面只创建一次:切 Tab 不销毁状态(草稿/滚动位置/加载中的列表)。
+  late final List<Widget> _pages = const [
+    DevicesPage(),
+    ConnectPage(),
+    ProfilePage(),
+  ];
 
   @override
   void initState() {
     super.initState();
-    // WebRTC 远程链路事件。语义拆分(旧版把"配对成功"与"链路建立"压在
-    // 同一布尔流里,导致迟到 toast + 聊天页重复 push 重建):
+    final engine = _engine;
+    if (engine != null) messageNotifications.start(engine);
+    // 对端发起的解绑由全局外壳只提示一次；ChatPage/AdaptiveHomeShell
+    // 各自负责关闭路由或右栏，本机主动解绑仍由确认按钮反馈。
+    _peerRemovedSub = _engine?.events.listen((event) {
+      if (event is! PeerRemoved || !event.remote) return;
+      final name = event.peerName.isEmpty ? '对方设备' : event.peerName;
+      showToast(
+        L10n.t('devices.unpairedRemote', {'name': name}),
+        type: ToastType.info,
+        duration: const Duration(seconds: 5),
+      );
+    });
+    // WebRTC 远程链路事件:
     //  - 配对成功 → 配对页自己跳聊天页并立即 toast(不归这里管);
-    //  - 链路建立/断开(异步网络事件)→ 只 toast + 导航去重:
-    //    栈顶已是该设备聊天页则不重复 push。
+    //  - 链路建立/断开(异步网络事件)→ 只 toast,并仅当用户不在该会话时
+    //    才 push 聊天页(旧版用 nav.context.widget 判断栈顶,永远不为
+    //    ChatPage,于是每次都 popUntil 根 + 重复 push,把用户正看的页面
+    //    和打开的弹窗一起冲掉)。
     _rtcSub = rtcManager?.linkEvents.listen((e) {
       if (e.error != null) {
         showToast('远程应答处理失败: ${e.error}', type: ToastType.error);
@@ -516,21 +604,12 @@ class _HomeShellState extends State<HomeShell> {
         e.connected ? '远程链路已建立: $name' : '远程链路已断开: $name',
         type: e.connected ? ToastType.success : ToastType.info,
       );
-      if (e.connected && peer != null) {
-        final nav = navigatorKey.currentState;
-        if (nav == null) return;
-        // 导航去重:栈顶已是该 peer 的 ChatPage 就只刷新状态,不重复 push。
-        final top = nav.context.widget;
-        var alreadyThere = false;
-        if (top is ChatPage && top.peer.deviceId == peer.deviceId) {
-          alreadyThere = true;
-        }
-        if (!alreadyThere) {
-          nav.popUntil((route) => route.isFirst);
-          nav.push(MaterialPageRoute(
+      if (e.connected && peer != null && activeChatKey != peer.deviceId) {
+        navigatorKey.currentState?.push(
+          MaterialPageRoute(
             builder: (_) => ChatPage(peer: peer, engine: _engine!),
-          ));
-        }
+          ),
+        );
       }
     });
   }
@@ -538,6 +617,8 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _rtcSub?.cancel();
+    _peerRemovedSub?.cancel();
+    unawaited(messageNotifications.stop());
     super.dispose();
   }
 
@@ -547,21 +628,16 @@ class _HomeShellState extends State<HomeShell> {
     // 宽度跨 850px 阈值时两棵子树 Offstage 共存而不是整棵替换——
     // 旧版切换会把 AdaptiveHomeShell 的全部状态(打开的会话、草稿、
     // 多选、录音态)整棵销毁。
-    final desktopPlatform = defaultTargetPlatform == TargetPlatform.windows ||
+    final desktopPlatform =
+        defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.linux;
     if (desktopPlatform) {
       final wide = MediaQuery.sizeOf(context).width >= 850;
       return Stack(
         children: [
-          Offstage(
-            offstage: wide,
-            child: _mobileScaffold(),
-          ),
-          Offstage(
-            offstage: !wide,
-            child: const AdaptiveHomeShell(),
-          ),
+          Offstage(offstage: wide, child: _mobileScaffold()),
+          Offstage(offstage: !wide, child: const AdaptiveHomeShell()),
         ],
       );
     }
@@ -569,43 +645,87 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Widget _mobileScaffold() {
-    final pages = [
-      const DevicesPage(),
-      const ConnectPage(),
-      const ProfilePage(),
-    ];
-    return Scaffold(
-      // SafeArea 防止内容顶到状态栏(移动端)。
-      body: SafeArea(child: pages[_index]),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (i) => setState(() => _index = i),
-        destinations: [
-          NavigationDestination(
-            icon: const Icon(Icons.devices_outlined),
-            selectedIcon: const Icon(Icons.devices),
+    final p = GlassPalette.of(context);
+    final mq = MediaQuery.of(context);
+    final wide = mq.size.width >= GlassNavMetrics.wideBreakpoint;
+    final safeBottom = mq.padding.bottom;
+    final barBottom = (safeBottom - 13.5).clamp(20.0, 40.0);
+    final barHeight = GlassNavMetrics.barHeight;
+
+    final metrics = wide
+        ? GlassShellMetrics(
+            topInset: mq.padding.top + 56 + GlassNavMetrics.topBarInset,
+            bottomInset: mq.padding.bottom + GlassSpace.lg,
+            wide: true,
+          )
+        : GlassShellMetrics(
+            topInset: mq.padding.top + GlassSpace.sm,
+            bottomInset: barHeight + barBottom + GlassSpace.sm,
+            wide: false,
+          );
+
+    return ValueListenableBuilder<int>(
+      valueListenable: unreadCount,
+      builder: (context, unread, _) {
+        final items = [
+          GlassNavItem(
+            icon: Icons.devices_outlined,
             label: L10n.t('nav.devices'),
+            count: unread,
           ),
-          // 连接页 = 扫码/碰一碰/远程邀请入口:用扫码图标
-          //(旧 hub 网络拓扑图标语义弱、造型也偏丑)。
-          NavigationDestination(
-            icon: const Icon(Icons.qr_code_scanner_outlined),
-            selectedIcon: const Icon(Icons.qr_code_scanner),
+          GlassNavItem(
+            icon: Icons.qr_code_scanner_outlined,
             label: L10n.t('nav.connect'),
           ),
-          NavigationDestination(
-            icon: const Icon(Icons.settings_outlined),
-            selectedIcon: const Icon(Icons.settings),
-            label: L10n.t('nav.settings'),
+          GlassNavItem(
+            icon: Icons.person_outline,
+            label: L10n.t('nav.profile'),
           ),
-        ],
-      ),
+        ];
+
+        return Scaffold(
+          backgroundColor: p.canvas,
+          body: Stack(
+            children: [
+              const Positioned.fill(child: GlassBackground()),
+              Positioned.fill(
+                child: GlassShellScope(
+                  metrics: metrics,
+                  child: IndexedStack(index: _index, children: _pages),
+                ),
+              ),
+              if (wide)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: mq.padding.top + GlassNavMetrics.topBarInset,
+                  child: GlassTopTabBar(
+                    items: items,
+                    index: _index,
+                    onChanged: (i) => setState(() => _index = i),
+                  ),
+                )
+              else
+                Positioned(
+                  left: GlassNavMetrics.barInset,
+                  right: GlassNavMetrics.barInset,
+                  bottom: barBottom,
+                  child: GlassNavBar(
+                    items: items,
+                    index: _index,
+                    onChanged: (i) => setState(() => _index = i),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
 
 // ---------------------------------------------------------------------------
-// 设备页:已配对 + 发现的设备
+// 设备页:已配对 + 附近的设备
 // ---------------------------------------------------------------------------
 
 class DevicesPage extends StatefulWidget {
@@ -618,50 +738,99 @@ class DevicesPage extends StatefulWidget {
 class _DevicesPageState extends State<DevicesPage> {
   final _discovered = <String, DiscoveredDevice>{};
   final _subscriptions = <StreamSubscription>[];
+  Timer? _snapshotTimer;
+  final _knownPeerIds = <String>{};
 
   @override
   void initState() {
     super.initState();
     final engine = _engine!;
+    _knownPeerIds.addAll(engine.peers.map((p) => p.deviceId));
 
-    _subscriptions.add(engine.discoveredDevices.listen((d) {
-      if (engine.peerById(d.deviceId) != null) return; // 已配对的不重复展示
-      setState(() => _discovered[d.deviceId] = d);
-    }));
+    _subscriptions.add(
+      engine.discoveredDevices.listen((d) {
+        if (!mounted || engine.peerById(d.deviceId) != null) return;
+        setState(() => _discovered[d.deviceId] = d);
+      }),
+    );
     // 设备离开(报文超时):未配对的从发现列表移除;
     // 已配对的由引擎标记离线,经 PeerStatusChanged 刷新。
-    _subscriptions.add(engine.discovery.expiredDevices.listen((deviceId) {
-      if (_discovered.remove(deviceId) != null) setState(() {});
-    }));
-    _subscriptions.add(engine.events.listen((e) {
-      if (e is PeerStatusChanged) setState(() {});
-      if (e is PeerRemoved) setState(() {}); // 解绑即时刷新设备列表
-      if (e is GroupSynced) setState(() {}); // 群列表刷新(建群/改群扇出)
-      if (e is ProfileUpdated) {
-        Avatars.invalidate(); // 对端头像落盘,存在性缓存失效
-        setState(() {});
+    _subscriptions.add(
+      engine.discovery.expiredDevices.listen((deviceId) {
+        if (!mounted) return;
+        if (_discovered.remove(deviceId) != null) setState(() {});
+      }),
+    );
+    _subscriptions.add(
+      engine.events.listen((e) {
+        if (!mounted) return;
+        if (e is PeerStatusChanged || e is PeerRemoved || e is GroupSynced) {
+          setState(() {});
+        }
+        if (e is ProfileUpdated) {
+          Avatars.invalidate(); // 对端头像落盘,存在性缓存失效
+          setState(() {});
+        }
+      }),
+    );
+
+    // broadcast stream 不回放订阅前事件;引擎启动到本页 init 之间的合法
+    // 宣告必须从这里补齐,否则附近列表只能靠下一次网络事件偶然刷新。
+    for (final d in engine.discovery.current) {
+      if (engine.peerById(d.deviceId) == null) _discovered[d.deviceId] = d;
+    }
+    // PairingManager 当前没有 PeerAdded 事件,尤其"出示二维码"的一方没有
+    // 页面 Future 可 await。轻量对账同时覆盖双方:新 peer 半秒内重绘,并
+    // 直接按配对时保存的真实地址建链,不等待 UDP 或 30s revive。
+    _snapshotTimer = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _reconcileSnapshot(),
+    );
+  }
+
+  void _reconcileSnapshot() {
+    final engine = _engine;
+    if (!mounted || engine == null) return;
+    var changed = false;
+    for (final d in engine.discovery.current) {
+      if (engine.peerById(d.deviceId) != null) continue;
+      final previous = _discovered[d.deviceId];
+      if (previous == null || previous.lastSeenMs != d.lastSeenMs) {
+        _discovered[d.deviceId] = d;
+        changed = true;
       }
-    }));
+    }
+    final peers = engine.peers;
+    for (final peer in peers) {
+      if (_knownPeerIds.add(peer.deviceId)) {
+        if (peer.lastHost != null && peer.lastPort != null) {
+          engine.sync.ensureSession(peer);
+        }
+        changed = true;
+      }
+    }
+    if (_knownPeerIds.length != peers.length) {
+      _knownPeerIds
+        ..clear()
+        ..addAll(peers.map((p) => p.deviceId));
+      changed = true;
+    }
+    if (changed) setState(() {});
   }
 
   @override
   void dispose() {
+    _snapshotTimer?.cancel();
     for (final s in _subscriptions) {
       s.cancel();
     }
     super.dispose();
   }
 
-  // ------------------------------------------------------------ 配对
-
-  // ------------------------------------------------------------ 配对
-
   Future<void> _startPair(DiscoveredDevice d) {
-    return startPairFlow(d,
-        onFinished: () => setState(() => _discovered.remove(d.deviceId)));
+    // 成功配对由 build 的 peerById 过滤；取消/拒绝必须继续留在附近列表。
+    return startPairFlow(d);
   }
-
-  // ------------------------------------------------------------ UI
 
   @override
   Widget build(BuildContext context) {
@@ -670,430 +839,439 @@ class _DevicesPageState extends State<DevicesPage> {
     // 渲染时过滤:已配对设备不出现在附近列表(同意配对瞬间即消失)。
     _discovered.removeWhere((id, d) => engine.peerById(id) != null);
     final discovered = _discovered.values.toList();
+    final groups = engine.groups;
 
-    return Center(
-      // 桌面宽屏下限制内容宽度并居中,避免横条拉伸。
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 920),
-        child: RefreshIndicator(
-          // 下拉刷新:立即重宣告 + 子网扫描,快速发现新设备。
-          onRefresh: () async {
-            await engine.discovery.rescan();
-            await Future<void>.delayed(const Duration(milliseconds: 600));
-          },
-          child: CustomScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            slivers: [
+    return PageScaffold(
+      child: RefreshIndicator(
+        // 下拉刷新:立即重宣告 + 子网扫描,快速发现新设备。
+        onRefresh: () async {
+          await engine.discovery.rescan();
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        },
+        child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: SizedBox(height: GlassShellScope.of(context).topInset),
+            ),
             SliverToBoxAdapter(child: _header(engine)),
             if (peers.isNotEmpty) ...[
-              _SectionLabel(L10n.t('devices.paired')),
-              SliverList.builder(
-                itemCount: peers.length,
-                itemBuilder: (ctx, i) => _peerCard(engine, peers[i]),
+              SliverToBoxAdapter(
+                child: SectionHeader(L10n.t('devices.paired')),
+              ),
+              SliverToBoxAdapter(
+                child: GlassGroup(
+                  dividerIndent: 62,
+                  children: [for (final peer in peers) _peerRow(engine, peer)],
+                ),
               ),
             ],
-            // 群聊
-            if (engine.groups.isNotEmpty)
-              _SectionLabel(L10n.t('devices.groups')),
-            SliverList.builder(
-              itemCount: engine.groups.length + 1,
-              itemBuilder: (ctx, i) => i == engine.groups.length
-                  ? _createGroupCard(engine)
-                  : _groupCard(engine, engine.groups[i]),
-            ),
-            _SectionLabel(L10n.t('devices.nearby')),
-            if (discovered.isEmpty)
+            if (groups.isNotEmpty) ...[
               SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Center(
-                    child: Column(
-                      children: [
-                        SizedBox(
-                          width: 36,
-                          height: 36,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Theme.of(context).colorScheme.primary,
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-                        Text('正在搜索局域网设备…',
-                            style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                                fontSize: 13)),
-                        const SizedBox(height: 4),
-                        Text('确保对方设备已打开 LittleLaw 并接入同一网络',
-                            style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant,
-                                fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                ),
-              )
-            else
-              SliverList.builder(
-                itemCount: discovered.length,
-                itemBuilder: (ctx, i) => _discoveredCard(discovered[i]),
+                child: SectionHeader(L10n.t('devices.groups')),
               ),
-            const SliverToBoxAdapter(child: SizedBox(height: 24)),
+              SliverToBoxAdapter(
+                child: GlassGroup(
+                  dividerIndent: 62,
+                  children: [for (final g in groups) _groupRow(engine, g)],
+                ),
+              ),
+            ],
+            SliverToBoxAdapter(child: SectionHeader(L10n.t('devices.nearby'))),
+            SliverToBoxAdapter(
+              child: discovered.isEmpty
+                  ? _searchingPanel(engine)
+                  : GlassGroup(
+                      dividerIndent: 62,
+                      children: [for (final d in discovered) _discoveredRow(d)],
+                    ),
+            ),
+            SliverToBoxAdapter(child: _createGroupRow(engine)),
+            const SliverToBoxAdapter(child: GlassBottomSpacer()),
           ],
         ),
       ),
-      ),
     );
   }
 
-  /// 渐变头部:本机身份 + 状态。
+  /// 本机身份卡:渐变主卡 + 在线统计 + 搜索入口。
   Widget _header(LittleLawEngine engine) {
-    final skin = themeController.skin;
-    final online = engine.peers.where((p) => engine.isOnline(p.deviceId)).length;
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        gradient: skin.gradient,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: skin.primary.withValues(alpha: 0.35),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
+    final p = GlassPalette.of(context);
+    final online = engine.peers
+        .where((x) => engine.isOnline(x.deviceId))
+        .length;
+    final avatar = Avatars.imageOf(engine);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        GlassPageTitle(
+          title: L10n.t('nav.devices'),
+          subtitle: L10n.t('header.tagline'),
+          actions: [
+            GlassIconButton(
+              icon: Icons.search_rounded,
+              tooltip: L10n.t('common.search'),
+              glass: true,
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => SearchPage(engine: _engine!)),
+              ),
+            ),
+          ],
+        ),
+        Container(
+          margin: const EdgeInsets.fromLTRB(
+            GlassSpace.gutter,
+            GlassSpace.xs,
+            GlassSpace.gutter,
+            GlassSpace.sm,
           ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+          padding: const EdgeInsets.all(GlassSpace.lg + 2),
+          decoration: BoxDecoration(
+            gradient: p.accentGradient,
+            borderRadius: BorderRadius.circular(GlassRadius.card),
+            boxShadow: [
+              BoxShadow(
+                color: p.accent.withValues(alpha: 0.30),
+                blurRadius: 26,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.22),
-                  shape: BoxShape.circle,
-                ),
-                child: CircleAvatar(
-                  radius: 21,
-                  backgroundColor: Colors.transparent,
-                  backgroundImage: Avatars.imageOf(engine),
-                  child: Avatars.imageOf(engine) == null
-                      ? Icon(
-                          Identity.platformName() == 'android' ||
-                                  Identity.platformName() == 'ios'
-                              ? Icons.smartphone
-                              : Icons.computer_outlined,
-                          color: Colors.white,
-                          size: 24,
-                        )
-                      : null,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(engine.identity.deviceName,
-                        style: const TextStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white)),
-                    Text(
-                      '${platformLabel(Identity.platformName())} · ${engine.identity.deviceModel} · 指纹 ${engine.identity.fingerprint.substring(0, 8)}',
-                      style: const TextStyle(fontSize: 12, color: Colors.white70),
-                      overflow: TextOverflow.ellipsis,
+              Row(
+                children: [
+                  Container(
+                    width: 54,
+                    height: 54,
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: p.onAccent.withValues(alpha: 0.22),
                     ),
-                  ],
-                ),
-              ),
-              SafeArea(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(L10n.t('header.onlineCount', {'n': online}),
+                    child: CircleAvatar(
+                      backgroundColor: Colors.transparent,
+                      backgroundImage: avatar,
+                      child: avatar == null
+                          ? Icon(
+                              Identity.platformName() == 'android' ||
+                                      Identity.platformName() == 'ios'
+                                  ? Icons.smartphone
+                                  : Icons.computer_outlined,
+                              color: p.onAccent,
+                              size: 26,
+                            )
+                          : null,
+                    ),
+                  ),
+                  const SizedBox(width: GlassSpace.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          engine.identity.deviceName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white)),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute(
-                              builder: (_) => SearchPage(engine: _engine!))),
-                      child: Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.22),
-                          shape: BoxShape.circle,
+                          style: GlassText.title3(
+                            p,
+                          ).copyWith(color: p.onAccent),
                         ),
-                        child: const Icon(Icons.search,
-                            size: 18, color: Colors.white),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${platformLabel(Identity.platformName())} · '
+                          '${engine.identity.deviceModel}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GlassText.caption(
+                            p,
+                          ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: GlassSpace.sm),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.onAccent.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(GlassRadius.pill),
+                    ),
+                    child: Text(
+                      L10n.t('header.onlineCount', {'n': online}),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: p.onAccent,
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: GlassSpace.md),
+              Row(
+                children: [
+                  Icon(
+                    Icons.fingerprint,
+                    size: 14,
+                    color: p.onAccent.withValues(alpha: 0.72),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      engine.identity.fingerprint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GlassText.mono(
+                        p,
+                        size: 11,
+                        color: p.onAccent.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Text(
-            L10n.t('header.tagline'),
-            style: TextStyle(
-                fontSize: 12, color: Colors.white.withValues(alpha: 0.85)),
+        ),
+      ],
+    );
+  }
+
+  Widget _peerRow(LittleLawEngine engine, Peer peer) {
+    final p = GlassPalette.of(context);
+    final online = engine.isOnline(peer.deviceId);
+    final isPhone = peer.platform == 'android' || peer.platform == 'ios';
+    final avatar = Avatars.imageOf(engine, peerId: peer.deviceId);
+    return GlassRow(
+      leading: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          CircleAvatar(
+            radius: 21,
+            backgroundColor: p.accentTint,
+            backgroundImage: avatar,
+            child: avatar == null
+                ? Icon(
+                    isPhone ? Icons.smartphone : Icons.computer_outlined,
+                    color: p.accent,
+                    size: 20,
+                  )
+                : null,
+          ),
+          if (online)
+            Positioned(
+              right: -1,
+              bottom: -1,
+              child: StatusDot(color: p.good, size: 11),
+            ),
+        ],
+      ),
+      title: peer.deviceName,
+      subtitle:
+          '${platformLabel(peer.platform)} · '
+          '${online ? L10n.t('common.online') : L10n.t('common.offline')}'
+          '${engine.isSelfDevice(peer.deviceId) ? ' · 我的设备' : ''}',
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ChatPage(peer: peer, engine: engine),
+        ),
+      ),
+      onLongPress: () => _peerMenu(peer),
+      trailing: GlassIconButton(
+        icon: Icons.more_horiz_rounded,
+        tooltip: '更多',
+        onPressed: () => _peerMenu(peer),
+      ),
+      minHeight: 64,
+    );
+  }
+
+  void _peerMenu(Peer peer) {
+    final engine = _engine!;
+    final p = GlassPalette.of(context);
+    final isSelf = engine.isSelfDevice(peer.deviceId);
+    showGlassSheet<void>(
+      context,
+      builder: (ctx) => GlassActionSheet(
+        title: peer.deviceName,
+        actions: [
+          GlassSheetAction(
+            label: isSelf ? '取消我的设备标记' : '标记为我的设备(消息全量镜像)',
+            icon: isSelf ? Icons.devices_other : Icons.devices,
+            onTap: () {
+              final nowSelf = !isSelf;
+              engine.setSelfDevice(peer.deviceId, nowSelf);
+              setState(() {});
+              showToast(
+                nowSelf
+                    ? '${peer.deviceName} 已标记为我的设备,消息将全量镜像'
+                    : '已取消 ${peer.deviceName} 的我的设备标记',
+                type: ToastType.success,
+              );
+            },
+          ),
+          GlassSheetAction(
+            label: L10n.t('devices.unpair'),
+            icon: Icons.link_off_outlined,
+            color: p.critical,
+            onTap: () => _confirmUnpair(peer),
           ),
         ],
       ),
     );
   }
 
-  Widget _peerCard(LittleLawEngine engine, Peer peer) {
-    final online = engine.isOnline(peer.deviceId);
-    final isPhone = peer.platform == 'android' || peer.platform == 'ios';
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: Card(
-        child: ListTile(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => ChatPage(peer: peer, engine: engine),
-          )),
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: (online ? Colors.green : Colors.grey)
-                  .withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-            ),
-            child: CircleAvatar(
-              backgroundColor: Colors.transparent,
-              backgroundImage:
-                  Avatars.imageOf(engine, peerId: peer.deviceId),
-              child: Avatars.imageOf(engine, peerId: peer.deviceId) == null
-                  ? Icon(isPhone ? Icons.smartphone : Icons.computer_outlined,
-                      color: online ? Colors.green : Colors.grey, size: 22)
-                  : null,
-            ),
-          ),
-          title: Text(peer.deviceName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(
-            peer.deviceModel.isNotEmpty
-                ? '${platformLabel(peer.platform)} · ${peer.deviceModel} · ${online ? "在线" : "离线"}'
-                : '${platformLabel(peer.platform)} · ${online ? "在线" : "离线"}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: 12,
-                color: online ? Colors.green : scheme.onSurfaceVariant),
-          ),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (engine.isSelfDevice(peer.deviceId))
-                Tooltip(
-                  message: '我的设备(消息全量镜像)',
-                  child: Icon(Icons.devices_other,
-                      size: 16, color: scheme.primary),
-                ),
-              IconButton(
-                icon: Icon(
-                  engine.isSelfDevice(peer.deviceId)
-                      ? Icons.devices
-                      : Icons.devices_other_outlined,
-                  size: 20,
-                  color: engine.isSelfDevice(peer.deviceId)
-                      ? scheme.primary
-                      : null,
-                ),
-                tooltip: engine.isSelfDevice(peer.deviceId)
-                    ? '取消我的设备标记'
-                    : '标记为我的设备(消息全量镜像)',
-                onPressed: () {
-                  final nowSelf = !engine.isSelfDevice(peer.deviceId);
-                  engine.setSelfDevice(peer.deviceId, nowSelf);
-                  setState(() {});
-                  showToast(
-                    nowSelf
-                        ? '${peer.deviceName} 已标记为我的设备,消息将全量镜像'
-                        : '已取消 ${peer.deviceName} 的我的设备标记',
-                    type: ToastType.success,
-                  );
-                },
-              ),
-              IconButton(
-                icon: Icon(Icons.link_off_outlined,
-                    size: 20, color: scheme.error),
-                tooltip: '解除配对(双端清除数据)',
-                onPressed: () => _confirmUnpair(peer),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _createGroupCard(LittleLawEngine engine) {
-    final skin = themeController.skin;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: Card(
-        child: ListTile(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => GroupCreatePage(engine: engine),
-          )),
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: skin.primary.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.add, color: skin.primary, size: 22),
-          ),
-          title: Text(L10n.t('devices.newGroup'),
-              style: TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text('把多个已配对设备拉到一个会话',
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
-        ),
-      ),
-    );
-  }
-
-  Widget _groupCard(LittleLawEngine engine, Group group) {
+  Widget _groupRow(LittleLawEngine engine, Group group) {
+    final p = GlassPalette.of(context);
     final onlineCount = group.memberIds
         .where((id) => id != engine.identity.deviceId && engine.isOnline(id))
         .length;
+    final avatar = Avatars.imageOf(engine, groupId: group.id);
+    return GlassRow(
+      leading: CircleAvatar(
+        radius: 21,
+        backgroundColor: p.accentTint,
+        backgroundImage: avatar,
+        child: avatar == null
+            ? Icon(Icons.groups_outlined, color: p.accent, size: 20)
+            : null,
+      ),
+      title: group.name,
+      subtitle: '${group.memberIds.length} 名成员 · $onlineCount 在线',
+      chevron: true,
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) =>
+              ChatPage(peer: engine.peers.first, engine: engine, group: group),
+        ),
+      ),
+      minHeight: 64,
+    );
+  }
+
+  Widget _createGroupRow(LittleLawEngine engine) {
+    final p = GlassPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: Card(
-        child: ListTile(
-          onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => ChatPage(
-              peer: engine.peers.first,
-              engine: engine,
-              group: group,
-            ),
-          )),
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: themeController.skin.primary.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(Icons.groups_outlined, size: 22),
-          ),
-          title: Text(group.name,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(
-            '${group.memberIds.length} 名成员 · $onlineCount 在线',
-            style: TextStyle(fontSize: 12, color: Colors.grey.shade500),
+      padding: const EdgeInsets.symmetric(
+        horizontal: GlassSpace.gutter,
+        vertical: GlassSpace.xs,
+      ),
+      child: GlassContainer(
+        radius: GlassRadius.card,
+        shadow: false,
+        padding: EdgeInsets.zero,
+        child: GlassRow(
+          icon: Icons.add,
+          iconColor: p.accent,
+          title: L10n.t('devices.newGroup'),
+          subtitle: L10n.t('devices.newGroupHint'),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => GroupCreatePage(engine: engine)),
           ),
         ),
       ),
     );
   }
 
-  Widget _discoveredCard(DiscoveredDevice d) {
-    final skin = themeController.skin;
+  Widget _discoveredRow(DiscoveredDevice d) {
+    final p = GlassPalette.of(context);
     final isPhone = d.info.platform == 'android' || d.info.platform == 'ios';
     // v2 宣告不再携带 platform/deviceModel(分级披露):陌生设备显示 IP。
     final sub = d.info.deviceModel.isNotEmpty
         ? '${platformLabel(d.info.platform)} · ${d.info.deviceModel}'
         : (d.info.platform.isNotEmpty
-            ? '${platformLabel(d.info.platform)} · ${d.host}'
-            : d.host);
+              ? '${platformLabel(d.info.platform)} · ${d.host}'
+              : d.host);
+    return GlassRow(
+      leading: CircleAvatar(
+        radius: 21,
+        backgroundColor: p.accentTint,
+        child: Icon(
+          isPhone ? Icons.smartphone : Icons.computer_outlined,
+          color: p.accent,
+          size: 20,
+        ),
+      ),
+      title: d.info.deviceName,
+      subtitle: sub,
+      trailing: GlassButton(
+        label: '配对',
+        kind: GlassButtonKind.secondary,
+        height: 34,
+        onPressed: () => _startPair(d),
+      ),
+      minHeight: 64,
+    );
+  }
+
+  Widget _searchingPanel(LittleLawEngine engine) {
+    final p = GlassPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      child: Card(
-        child: ListTile(
-          leading: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: skin.primary.withValues(alpha: 0.12),
-              shape: BoxShape.circle,
+      padding: const EdgeInsets.symmetric(horizontal: GlassSpace.gutter),
+      child: GlassContainer(
+        padding: const EdgeInsets.all(GlassSpace.xl),
+        shadow: false,
+        child: Column(
+          children: [
+            SizedBox(
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+                color: p.accent,
+              ),
             ),
-            // 曾经配对过的设备(本地有头像缓存)直接显示头像。
-            child: CircleAvatar(
-              backgroundColor: Colors.transparent,
-              backgroundImage:
-                  Avatars.imageOf(_engine!, peerId: d.deviceId),
-              child: Avatars.imageOf(_engine!, peerId: d.deviceId) == null
-                  ? Icon(isPhone ? Icons.smartphone : Icons.computer_outlined,
-                      color: skin.primary, size: 22)
-                  : null,
+            const SizedBox(height: GlassSpace.md),
+            Text('正在搜索局域网设备…', style: GlassText.body(p)),
+            const SizedBox(height: GlassSpace.xxs),
+            Text(
+              '确保对方设备已打开 LittleLaw 并接入同一网络',
+              textAlign: TextAlign.center,
+              style: GlassText.caption(p),
             ),
-          ),
-          title: Text(d.info.deviceName,
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: Text(sub,
-              style: TextStyle(fontSize: 12, color: Colors.grey.shade500)),
-          trailing: FilledButton.tonal(
-            onPressed: () => _startPair(d),
-            child: const Text('配对'),
-          ),
+          ],
         ),
       ),
     );
   }
 
   void _confirmUnpair(Peer peer) {
-    showDialog(
+    showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('解除与 ${peer.deviceName} 的配对?'),
-        content: const Text('双方将同时删除全部聊天记录与信任关系(Telegram 模式),不可恢复。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消')),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await _engine!.unpair(peer.deviceId);
-              showToast('已解除与 ${peer.deviceName} 的配对', type: ToastType.success);
-              setState(() {});
-            },
-            child: const Text('解除'),
+      builder: (ctx) {
+        final p = GlassPalette.of(ctx);
+        return AlertDialog(
+          title: Text('解除与 ${peer.deviceName} 的配对?'),
+          content: Text(
+            '双方将同时删除全部聊天记录与信任关系(Telegram 模式),不可恢复。',
+            style: GlassText.body(p),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionLabel extends StatelessWidget {
-  const _SectionLabel(this.text);
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 18, 24, 8),
-        child: Text(text,
-            style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: Colors.grey.shade600,
-                letterSpacing: 1)),
-      ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: p.critical),
+              onPressed: () async {
+                Navigator.of(ctx).pop();
+                await _engine!.unpair(peer.deviceId);
+                showToast(
+                  '已解除与 ${peer.deviceName} 的配对',
+                  type: ToastType.success,
+                );
+                setState(() {});
+              },
+              child: const Text('解除'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -1112,80 +1290,121 @@ class ConnectPage extends StatelessWidget {
     if (engine == null || rtc == null) {
       return const SizedBox.shrink();
     }
+    final p = GlassPalette.of(context);
+
     final items = [
-      _ConnectTile(
-        icon: Icons.qr_code_2_outlined,
+      _ConnectItem(
+        icon: Icons.qr_code_2_rounded,
         title: L10n.t('connect.qr'),
         subtitle: L10n.t('connect.qrSub'),
-        color: const Color(0xFF0EBB9C),
-        onTap: (ctx) => Navigator.of(ctx).push(MaterialPageRoute(
-          builder: (_) => QuickPairPage(engine: engine),
-        )),
+        color: p.accent,
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => QuickPairPage(engine: engine)),
+        ),
       ),
-      _ConnectTile(
-        icon: Icons.wifi_tethering_outlined,
+      _ConnectItem(
+        icon: Icons.wifi_tethering_rounded,
         title: L10n.t('connect.hotspot'),
         subtitle: L10n.t('connect.hotspotSub'),
-        color: const Color(0xFFFF7A3D),
-        onTap: (ctx) => Navigator.of(ctx).push(
-            MaterialPageRoute(builder: (_) => const HotspotPage())),
+        color: p.serious,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const HotspotPage())),
       ),
-      _ConnectTile(
-        icon: Icons.travel_explore_outlined,
+      _ConnectItem(
+        icon: Icons.travel_explore_rounded,
         title: L10n.t('connect.remote'),
         subtitle: L10n.t('connect.remoteSub'),
-        color: const Color(0xFF4F7CFF),
-        onTap: (ctx) => Navigator.of(ctx).push(
-            MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
+        color: p.warn,
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
       ),
     ];
-    return LayoutBuilder(
-      builder: (ctx, constraints) {
-        // 紧凑网格:手机 2 列 / 宽屏 3 列。
-        final cols = constraints.maxWidth > 900 ? 3 : 2;
-        return CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(L10n.t('connect.title'),
-                        style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(ctx).colorScheme.onSurface)),
-                    const SizedBox(height: 4),
-                    Text(L10n.t('connect.subtitle'),
-                        style: TextStyle(
-                            fontSize: 13, color: Colors.grey.shade500)),
-                  ],
-                ),
+
+    return PageScaffold(
+      child: ListView(
+        padding: EdgeInsets.only(
+          top: GlassShellScope.of(context).topInset,
+          bottom: 0,
+        ),
+        children: [
+          GlassPageTitle(
+            title: L10n.t('connect.title'),
+            subtitle: L10n.t('connect.subtitle'),
+          ),
+          for (final item in items)
+            GlassCard(
+              margin: const EdgeInsets.symmetric(
+                horizontal: GlassSpace.gutter,
+                vertical: GlassSpace.xs,
+              ),
+              padding: const EdgeInsets.all(GlassSpace.lg),
+              onTap: item.onTap,
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: item.color.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(item.icon, color: item.color, size: 24),
+                  ),
+                  const SizedBox(width: GlassSpace.lg),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(item.title, style: GlassText.headline(p)),
+                        const SizedBox(height: 2),
+                        Text(item.subtitle, style: GlassText.caption(p)),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: p.textMuted,
+                  ),
+                ],
               ),
             ),
-            SliverPadding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              sliver: SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: cols,
-                  mainAxisExtent: 110,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                ),
-                itemCount: items.length,
-                itemBuilder: (ctx, i) => items[i],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              GlassSpace.gutter,
+              GlassSpace.lg,
+              GlassSpace.gutter,
+              0,
+            ),
+            child: GlassContainer(
+              padding: const EdgeInsets.all(GlassSpace.lg),
+              shadow: false,
+              child: Row(
+                children: [
+                  Icon(Icons.lock_outline_rounded, size: 20, color: p.accent),
+                  const SizedBox(width: GlassSpace.md),
+                  Expanded(
+                    child: Text(
+                      '所有连接都走 TLS / DTLS 端到端加密,配对令牌校验通过前无法收发任何数据。',
+                      style: GlassText.caption(p),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        );
-      },
+          ),
+          const GlassBottomSpacer(),
+        ],
+      ),
     );
   }
 }
 
-class _ConnectTile extends StatelessWidget {
-  const _ConnectTile({
+class _ConnectItem {
+  const _ConnectItem({
     required this.icon,
     required this.title,
     required this.subtitle,
@@ -1197,57 +1416,11 @@ class _ConnectTile extends StatelessWidget {
   final String title;
   final String subtitle;
   final Color color;
-  final void Function(BuildContext) onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: InkWell(
-        onTap: () => onTap(context),
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(7),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Icon(icon, color: color, size: 18),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 13.5, fontWeight: FontWeight.w600)),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 11, color: Colors.grey.shade500)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  final VoidCallback onTap;
 }
 
 // ---------------------------------------------------------------------------
-// 设置页:身份卡 + 服务器设置 + 语言 + 主题 + 关于
+// 我的页:身份卡 + 外观 + 连接 + 关于
 // ---------------------------------------------------------------------------
 
 class ProfilePage extends StatefulWidget {
@@ -1272,11 +1445,13 @@ class _ProfilePageState extends State<ProfilePage> {
         content: const Text('移除后恢复为默认图标,并同步给已配对设备。'),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('移除')),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('移除'),
+          ),
         ],
       ),
     );
@@ -1332,65 +1507,68 @@ class _ProfilePageState extends State<ProfilePage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-                '当前 v${Updater.currentVersion} → 最新 v${u.version}',
-                style: const TextStyle(fontWeight: FontWeight.w600)),
+              '当前 v${Updater.currentVersion} → 最新 v${u.version}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
             if (u.notes.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text(u.notes,
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              Text(u.notes, style: GlassText.caption(GlassPalette.of(dctx))),
             ],
           ],
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(dctx, false),
-              child: const Text('暂不更新')),
+            onPressed: () => Navigator.pop(dctx, false),
+            child: const Text('暂不更新'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(dctx, true),
-              child: const Text('立即更新')),
+            onPressed: () => Navigator.pop(dctx, true),
+            child: const Text('立即更新'),
+          ),
         ],
       ),
     );
-    if (ok != true) return;
-    if (!mounted) return;
+    if (ok != true || !mounted) return;
 
-    // 下载进度弹窗。
-    var done = 0, total = u.sizeBytes;
-    late StateSetter setDlg;
+    // 下载进度弹窗。setter 在首帧后才可用,避免回调早于弹窗构建导致
+    // LateInitializationError。
+    StateSetter? setDlg;
+    var done = 0;
+    var total = u.sizeBytes;
     final nav = Navigator.of(context);
-    unawaited(showDialog<void>(
-      // ignore: use_build_context_synchronously
-      // ignore: use_build_context_synchronously
-      context: context,
-      barrierDismissible: false,
-      builder: (dctx) => StatefulBuilder(
-        builder: (dctx, set) {
-          setDlg = set;
-          return AlertDialog(
-            title: const Text('正在下载更新'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                LinearProgressIndicator(
-                  value: total > 0 ? done / total : null,
-                ),
-                const SizedBox(height: 8),
-                Text('${(done / 1048576).toStringAsFixed(1)} / '
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dctx) => StatefulBuilder(
+          builder: (dctx, set) {
+            setDlg = set;
+            return AlertDialog(
+              title: const Text('正在下载更新'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  LinearProgressIndicator(
+                    value: total > 0 ? done / total : null,
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${(done / 1048576).toStringAsFixed(1)} / '
                     '${(total / 1048576).toStringAsFixed(1)} MB',
-                    style: const TextStyle(fontSize: 12)),
-              ],
-            ),
-          );
-        },
+                    style: GlassText.caption(GlassPalette.of(dctx)),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
-    ));
+    );
     try {
       final path = await Updater.download(u, _engine!.dataDir, (d, t) {
         done = d;
         total = t;
-        setDlg(() {});
+        setDlg?.call(() {});
       });
       if (!mounted) return;
       nav.pop(); // 关进度弹窗
@@ -1406,335 +1584,414 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     final engine = _engine!;
-    final skin = themeController.skin;
+    final p = GlassPalette.of(context);
+    final m = GlassShellScope.of(context);
+    // 建立对"降低特效"开关的依赖:切换后本页(含 Switch)立即重建,
+    // 否则值只变在 notifier 里,开关视觉会停在旧状态。
+    final reducedEffects = GlassEffectsScope.reducedOf(context);
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        // 身份卡
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            gradient: skin.gradient,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return PageScaffold(
+      child: ListView(
+        padding: EdgeInsets.only(top: m.topInset),
+        children: [
+          GlassPageTitle(title: L10n.t('nav.profile'), subtitle: '身份、外观与连接设置'),
+          _identityCard(engine),
+          const SectionHeader('外观'),
+          GlassGroup(
             children: [
-              Row(
-                children: [
-                  // 头像:点击进裁剪页(拖动/缩放圆形遮罩,所见即所得;
-                  // 旧的保比例缩放中心裁剪会把不在正中的脸切掉)。
-                  GestureDetector(
-                    onTap: _avatarBusy ? null : () async {
-                      setState(() => _avatarBusy = true);
-                      try {
-                        // 裁剪返回 512×512 原图;同步档(≤96KB)在设置时
-                        // 生成,原图保留本机显示。
-                        final original = await Avatars.pickAndCropped(context);
-                        if (original != null) {
-                          final syncBytes = await Avatars.encodeCapped(original);
-                          Avatars.invalidate();
-                          await engine.setMyAvatar(original,
-                              syncBytes: syncBytes);
-                          setState(() {});
-                        }
-                      } finally {
-                        if (mounted) setState(() => _avatarBusy = false);
-                      }
-                    },
-                    onLongPress: () => _confirmRemoveAvatar(engine),
-                    child: Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withValues(alpha: 0.22),
-                        border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.5),
-                            width: 2),
-                        image: Avatars.imageOf(engine) != null
-                            ? DecorationImage(
-                                image: Avatars.imageOf(engine)!,
-                                fit: BoxFit.cover)
-                            : null,
-                      ),
-                      child: _avatarBusy
-                          ? const SizedBox(
-                              width: 22,
-                              height: 22,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white))
-                          : (Avatars.imageOf(engine) == null
-                              ? const Icon(Icons.person,
-                                  color: Colors.white, size: 28)
-                              : null),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(engine.identity.deviceName,
-                            style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white)),
-                        Text(
-                          '${platformLabel(Identity.platformName())} · ${engine.identity.deviceModel}',
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white70)),
-                        Text('端口 ${engine.grpcPort}',
-                            style: const TextStyle(
-                                fontSize: 11, color: Colors.white60)),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '修改设备名',
-                    icon: const Icon(Icons.edit_outlined,
-                        color: Colors.white, size: 20),
-                    onPressed: () => _rename(engine),
-                  ),
-                ],
+              GlassRow(
+                icon: Icons.palette_outlined,
+                title: '主题皮肤',
+                subtitle: themeController.skin.name,
+                chevron: true,
+                onTap: _pickSkin,
               ),
-              const SizedBox(height: 14),
-              Text('设备 ID',
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.7))),
-              SelectableText(engine.identity.deviceId,
-                  style: const TextStyle(fontSize: 12, color: Colors.white)),
-              const SizedBox(height: 8),
-              Text('证书指纹',
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: Colors.white.withValues(alpha: 0.7))),
-              SelectableText(engine.identity.fingerprint,
-                  style: const TextStyle(fontSize: 12, color: Colors.white)),
+              GlassRow(
+                icon: Icons.brightness_6_outlined,
+                title: '外观模式',
+                subtitle: switch (themeController.mode) {
+                  ThemeMode.light => '浅色',
+                  ThemeMode.dark => '深色',
+                  ThemeMode.system => '跟随系统',
+                },
+                chevron: true,
+                onTap: _pickMode,
+              ),
+              GlassRow(
+                icon: Icons.speed_rounded,
+                title: '降低视觉特效',
+                subtitle: '关闭实时模糊,旧设备更流畅',
+                trailing: Switch.adaptive(
+                  value: reducedEffects,
+                  activeThumbColor: p.accent,
+                  onChanged: (v) => glassEffects.setReduced(v),
+                ),
+              ),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        // 服务器设置(中转 / STUN / TURN / 备份)
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.dns_outlined),
-            title: Text(L10n.t('connect.servers')),
-            subtitle: Text(L10n.t('connect.serversSub'),
-                style: const TextStyle(fontSize: 12)),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => SettingsPage(rtc: rtcManager!),
-            )),
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 数据目录:展示位置 + 一键打开(此前无任何 UI 暴露 dataDir,
-        // 用户找不到数据在哪;便携模式拷贝/迁移也需要知道位置)。
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.folder_outlined),
-            title: const Text('数据目录'),
-            subtitle: Text(
-              '${engine.dataDir}\n'
-              '${engine.dataDir.contains('${Platform.pathSeparator}data') ? '便携模式:数据随程序目录' : '标准模式:用户应用数据目录'}',
-              style: const TextStyle(fontSize: 11),
-            ),
-            isThreeLine: true,
-            trailing: const Icon(Icons.open_in_new, size: 18),
-            onTap: () => ShareOut.openDataDir(engine.dataDir),
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 语言
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.translate_outlined),
-            title: Text(L10n.t('settings.lang')),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => showDialog<void>(
-              context: context,
-              builder: (ctx) => SimpleDialog(
-                title: Text(L10n.t('settings.lang')),
-                children: [
-                  for (final entry in const [
-                    ('', null),
-                    ('zh', '中文'),
-                    ('en', 'English'),
-                  ])
-                    SimpleDialogOption(
-                      onPressed: () async {
-                        await L10n.set(entry.$1);
-                        themeController.refresh(); // 触发全局重建
-                        if (ctx.mounted) Navigator.pop(ctx);
-                      },
-                      child: Text(entry.$2 ?? L10n.t('settings.langSystem')),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 主题皮肤
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('主题皮肤',
-                    style:
-                        TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: [
-                    for (final s in Skins.all) _skinDot(s),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                // 窄屏下去掉 segment 图标,防止三段(图标+文字)横向溢出。
-                LayoutBuilder(builder: (ctx, c) {
-                  final narrow = c.maxWidth < 380;
-                  return SegmentedButton<ThemeMode>(
-                    showSelectedIcon: !narrow,
-                    segments: [
-                      ButtonSegment(
-                          value: ThemeMode.system,
-                          label: const Text('跟随系统'),
-                          icon: narrow
-                              ? null
-                              : const Icon(
-                                  Icons.settings_suggest_outlined,
-                                  size: 16)),
-                      ButtonSegment(
-                          value: ThemeMode.light,
-                          label: const Text('浅色'),
-                          icon: narrow
-                              ? null
-                              : const Icon(Icons.light_mode_outlined,
-                                  size: 16)),
-                      ButtonSegment(
-                          value: ThemeMode.dark,
-                          label: const Text('深色'),
-                          icon: narrow
-                              ? null
-                              : const Icon(Icons.dark_mode_outlined,
-                                  size: 16)),
-                    ],
-                    selected: {themeController.mode},
-                    onSelectionChanged: (s) {
-                      themeController.setMode(s.first);
-                      setState(() {});
-                    },
-                  );
-                }),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 14),
-        // 关于
-        Card(
-          child: Column(
+          const SectionHeader('连接与数据'),
+          GlassGroup(
             children: [
-              ListTile(
-                leading: const Icon(Icons.school_outlined),
-                title: Text(L10n.t('intro.replay')),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => IntroPage(onDone: () => Navigator.of(context).pop()),
-                )),
+              GlassRow(
+                icon: Icons.dns_outlined,
+                title: L10n.t('connect.servers'),
+                subtitle: '${L10n.t('connect.serversSub')} · 备份与恢复',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => SettingsPage(rtc: rtcManager!),
+                  ),
+                ),
               ),
-              const Divider(indent: 16, endIndent: 16),
-              ListTile(
-                leading: const Icon(Icons.shield_outlined),
-                title: const Text('加密与安全'),
-                subtitle: const Text('TLS 1.3 · 证书指纹绑定 · 配对令牌'),
-                onTap: () {},
+              GlassRow(
+                icon: Icons.folder_outlined,
+                title: '数据目录',
+                subtitle: engine.dataDir,
+                chevron: true,
+                onTap: () => ShareOut.openDataDir(engine.dataDir),
               ),
-              const Divider(indent: 16, endIndent: 16),
-              // 关于 + 检查更新:有新版本时右侧冒红点,点击提示更新。
-              ListTile(
-                leading: const Icon(Icons.system_update_outlined),
-                title: const Text('检查更新'),
-                subtitle: Text(
-                    _update == null ? '当前 v${Updater.currentVersion},已是最新'
-                        : '发现新版本 v${_update!.version}',
-                    style: TextStyle(
-                        fontSize: 12,
-                        color: _update == null
-                            ? Theme.of(context).colorScheme.onSurfaceVariant
-                            : Theme.of(context).colorScheme.primary)),
+              GlassRow(
+                icon: Icons.translate_rounded,
+                title: L10n.t('settings.lang'),
+                subtitle: switch (L10n.code) {
+                  'zh' => '中文',
+                  'en' => 'English',
+                  _ => L10n.t('settings.langSystem'),
+                },
+                chevron: true,
+                onTap: _pickLanguage,
+              ),
+            ],
+          ),
+          const SectionHeader('关于'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.system_update_outlined,
+                title: '检查更新',
+                subtitle: _update == null
+                    ? '当前 v${Updater.currentVersion},已是最新'
+                    : '发现新版本 v${_update!.version}',
                 trailing: _update == null
                     ? (_checkingUpdate
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child:
-                                CircularProgressIndicator(strokeWidth: 2))
-                        : null)
-                    : Badge(
-                        backgroundColor:
-                            Theme.of(context).colorScheme.error,
-                        child: const Icon(Icons.download_rounded)),
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : null)
+                    : GlassBadge(count: 1),
                 onTap: _onCheckUpdate,
               ),
-              const Divider(indent: 16, endIndent: 16),
-              ListTile(
-                leading: const Icon(Icons.info_outline),
-                title: const Text('关于 LittleLaw'),
-                subtitle: const Text(
-                    'v${Updater.currentVersion} · NoServer 架构 · 协议 v1'),
-                onTap: () {},
+              GlassRow(
+                icon: Icons.school_outlined,
+                title: L10n.t('intro.replay'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        IntroPage(onDone: () => Navigator.of(context).pop()),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.info_outline_rounded,
+                title: '关于 LittleLaw',
+                subtitle: 'v${Updater.currentVersion} · NoServer 架构 · 协议 v1',
               ),
             ],
+          ),
+          const GlassBottomSpacer(),
+        ],
+      ),
+    );
+  }
+
+  Widget _identityCard(LittleLawEngine engine) {
+    final p = GlassPalette.of(context);
+    final avatar = Avatars.imageOf(engine);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(
+        GlassSpace.gutter,
+        GlassSpace.sm,
+        GlassSpace.gutter,
+        GlassSpace.xs,
+      ),
+      padding: const EdgeInsets.all(GlassSpace.lg + 2),
+      decoration: BoxDecoration(
+        gradient: p.accentGradient,
+        borderRadius: BorderRadius.circular(GlassRadius.card),
+        boxShadow: [
+          BoxShadow(
+            color: p.accent.withValues(alpha: 0.28),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              GestureDetector(
+                onTap: _avatarBusy
+                    ? null
+                    : () async {
+                        setState(() => _avatarBusy = true);
+                        try {
+                          // 裁剪返回 512×512 原图;同步档(≤96KB)在设置时
+                          // 生成,原图保留本机显示。
+                          final original = await Avatars.pickAndCropped(
+                            context,
+                          );
+                          if (original != null) {
+                            final syncBytes = await Avatars.encodeCapped(
+                              original,
+                            );
+                            Avatars.invalidate();
+                            await engine.setMyAvatar(
+                              original,
+                              syncBytes: syncBytes,
+                            );
+                            setState(() {});
+                          }
+                        } finally {
+                          if (mounted) setState(() => _avatarBusy = false);
+                        }
+                      },
+                onLongPress: () => _confirmRemoveAvatar(engine),
+                child: Container(
+                  width: 62,
+                  height: 62,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: p.onAccent.withValues(alpha: 0.20),
+                    border: Border.all(
+                      color: p.onAccent.withValues(alpha: 0.55),
+                      width: 2,
+                    ),
+                    image: avatar != null
+                        ? DecorationImage(image: avatar, fit: BoxFit.cover)
+                        : null,
+                  ),
+                  child: _avatarBusy
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: p.onAccent,
+                          ),
+                        )
+                      : (avatar == null
+                            ? Icon(Icons.person, color: p.onAccent, size: 30)
+                            : null),
+                ),
+              ),
+              const SizedBox(width: GlassSpace.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      engine.identity.deviceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GlassText.title3(p).copyWith(color: p.onAccent),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${platformLabel(Identity.platformName())} · '
+                      '${engine.identity.deviceModel}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GlassText.caption(
+                        p,
+                      ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
+                    ),
+                  ],
+                ),
+              ),
+              GlassIconButton(
+                icon: Icons.edit_outlined,
+                tooltip: '修改设备名',
+                color: p.onAccent,
+                onPressed: () => _rename(engine),
+              ),
+            ],
+          ),
+          const SizedBox(height: GlassSpace.md),
+          _metaLine(p, '设备 ID', engine.identity.deviceId),
+          const SizedBox(height: 6),
+          _metaLine(p, '证书指纹', engine.identity.fingerprint),
+        ],
+      ),
+    );
+  }
+
+  Widget _metaLine(GlassPalette p, String label, String value) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(
+            label,
+            style: GlassText.caption2(
+              p,
+            ).copyWith(color: p.onAccent.withValues(alpha: 0.72)),
+          ),
+        ),
+        Expanded(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GlassText.mono(
+              p,
+              size: 11,
+              color: p.onAccent.withValues(alpha: 0.92),
+            ),
+          ),
+        ),
+        GestureDetector(
+          onTap: () async {
+            await Clipboard.setData(ClipboardData(text: value));
+            showToast('已复制$label', type: ToastType.success);
+          },
+          child: Icon(
+            Icons.copy_rounded,
+            size: 14,
+            color: p.onAccent.withValues(alpha: 0.72),
           ),
         ),
       ],
     );
   }
 
-  Widget _skinDot(Skin s) {
-    final selected = themeController.skin.id == s.id;
-    return GestureDetector(
-      onTap: () {
-        themeController.setSkin(s);
-        setState(() {});
+  Future<void> _pickSkin() async {
+    await showGlassSheet<void>(
+      context,
+      builder: (ctx) {
+        final p = GlassPalette.of(ctx);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+              child: Text('主题皮肤', style: GlassText.title3(p)),
+            ),
+            Wrap(
+              spacing: GlassSpace.md,
+              runSpacing: GlassSpace.md,
+              children: [
+                for (final s in Skins.all)
+                  GestureDetector(
+                    onTap: () {
+                      themeController.setSkin(s);
+                      Navigator.pop(ctx);
+                    },
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 52,
+                          height: 52,
+                          decoration: BoxDecoration(
+                            gradient: s.gradient,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: themeController.skin.id == s.id
+                                  ? p.textPrimary
+                                  : Colors.transparent,
+                              width: 2.5,
+                            ),
+                          ),
+                          child: themeController.skin.id == s.id
+                              ? const Icon(
+                                  Icons.check,
+                                  color: Colors.white,
+                                  size: 22,
+                                )
+                              : null,
+                        ),
+                        const SizedBox(height: 5),
+                        Text(s.name, style: GlassText.caption2(p)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: GlassSpace.lg),
+          ],
+        );
       },
-      child: Column(
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _pickMode() async {
+    await showGlassSheet<void>(
+      context,
+      builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              gradient: s.gradient,
-              shape: BoxShape.circle,
-              border: selected
-                  ? Border.all(color: s.primary, width: 3)
-                  : Border.all(color: Colors.transparent, width: 3),
-              boxShadow: selected
-                  ? [BoxShadow(color: s.primary.withValues(alpha: 0.4), blurRadius: 8)]
-                  : null,
-            ),
-            child: selected
-                ? const Icon(Icons.check, color: Colors.white, size: 20)
-                : null,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+            child: Text('外观模式', style: GlassText.title3(GlassPalette.of(ctx))),
           ),
-          const SizedBox(height: 5),
-          Text(s.name,
-              style: TextStyle(
-                  fontSize: 11,
-                  color: selected
-                      ? s.primary
-                      : Colors.grey.shade600,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal)),
+          GlassSegmentedControl<ThemeMode>(
+            values: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
+            labelOf: (m) => switch (m) {
+              ThemeMode.system => '跟随系统',
+              ThemeMode.light => '浅色',
+              ThemeMode.dark => '深色',
+            },
+            selected: themeController.mode,
+            onChanged: (m) {
+              themeController.setMode(m);
+              Navigator.pop(ctx);
+            },
+          ),
+          const SizedBox(height: GlassSpace.md),
         ],
       ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _pickLanguage() async {
+    await showGlassSheet<void>(
+      context,
+      builder: (ctx) {
+        final p = GlassPalette.of(ctx);
+        final entries = const [
+          ('', '跟随系统 / System'),
+          ('zh', '中文'),
+          ('en', 'English'),
+        ];
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+              child: Text('语言 / Language', style: GlassText.title3(p)),
+            ),
+            for (final e in entries)
+              GlassRow(
+                title: e.$2,
+                trailing: L10n.code == e.$1
+                    ? Icon(Icons.check_rounded, color: p.accent, size: 20)
+                    : null,
+                onTap: () async {
+                  await L10n.set(e.$1);
+                  themeController.refresh(); // 触发全局重建
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -1754,11 +2011,13 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消')),
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-              child: const Text('保存')),
+            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+            child: const Text('保存'),
+          ),
         ],
       ),
     );

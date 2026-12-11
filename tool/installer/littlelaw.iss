@@ -1,11 +1,12 @@
 ; LittleLaw Windows 安装程序(Inno Setup 6)
-; CI: & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=1.1.0 tool\installer\littlelaw.iss
+; CI: & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=2.6.5 tool\installer\littlelaw.iss
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.6.5"
 #endif
 
 [Setup]
+AppId={{B3E0A62C-61C5-4E6A-9A2F-7D9E44D8C101}
 AppName=LittleLaw
 AppVersion={#AppVersion}
 AppPublisher=guaixian
@@ -13,13 +14,19 @@ DefaultDirName={autopf}\LittleLaw
 DefaultGroupName=LittleLaw
 OutputDir=..\..\app\build\windows-installer
 OutputBaseFilename=littlelaw-windows-x64-setup
-Compression=lzma2
+SetupIconFile=..\..\app\windows\runner\resources\app_icon.ico
+Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
+UsePreviousAppDir=yes
+CloseApplications=yes
+RestartApplications=no
+Uninstallable=yes
+CreateUninstallRegKey=yes
 UninstallDisplayIcon={app}\littlelaw.exe
 
 [Languages]

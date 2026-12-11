@@ -127,6 +127,26 @@ void main() {
       expect(mirroredReply.text, '好友回复');
       expect(c.isFromMe(mirroredReply.senderId), isFalse,
           reason: '好友的消息镜像到电脑仍应识别为对方');
+
+      // ---------- 群镜像:电脑不在 memberIds,也应有群定义与双向群历史 ----------
+      final group = p.createGroup('多设备群镜像', [f.identity.deviceId]);
+      await waitFor(() => c.groupById(group.id) != null,
+          description: '自设备收到群定义镜像');
+      final ownGroupMsg = await p.sendGroupText(group.id, '手机发的群消息');
+      await waitFor(
+          () => c.loadGroupMessages(group.id)
+              .any((m) => m.msgId == ownGroupMsg.msgId),
+          description: '自己发送的群消息镜像');
+      final friendGroupMsg = await f.sendGroupText(group.id, '好友发的群消息');
+      await waitFor(
+          () => c.loadGroupMessages(group.id)
+              .any((m) => m.msgId == friendGroupMsg.msgId),
+          description: '入向群消息也经主设备镜像');
+      expect(
+          c.loadGroupMessages(group.id)
+              .firstWhere((m) => m.msgId == friendGroupMsg.msgId)
+              .text,
+          '好友发的群消息');
     } finally {
       await p.dispose();
       await c.dispose();

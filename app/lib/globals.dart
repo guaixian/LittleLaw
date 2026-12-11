@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'call.dart';
@@ -15,3 +15,10 @@ WebRtcLinkManager? rtcManager;
 
 /// 全局通话管理器(BootPage 初始化)。
 CallManager? callManager;
+
+/// 当前栈顶聊天页的会话 key(1:1 为对方 deviceId,群聊为 groupId)。
+/// 远程链路建立事件用它做导航去重,避免重复 push 聊天页。
+String? activeChatKey;
+
+/// 全部会话的未读消息总数，供外层导航红色角标使用。
+final unreadCount = ValueNotifier<int>(0);

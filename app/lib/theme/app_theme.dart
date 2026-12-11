@@ -1,8 +1,14 @@
-import 'package:flutter/material.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder;
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'glass_tokens.dart';
+
 /// 皮肤定义:主色 + 渐变辅色。主色用于主按钮/选中态,
-/// 渐变用于我方气泡、头部卡、关键按钮。
+/// 渐变用于我方气泡、身份卡、关键按钮。
+///
+/// 迁移到液态玻璃后用 [GlassPalette] 承载实际色值;Skin 只保留品牌色,
+/// 其余(背景、玻璃、文字层级)全部由亮/暗色板派生。
 class Skin {
   const Skin({
     required this.id,
@@ -16,8 +22,11 @@ class Skin {
   final Color primary;
   final Color accent;
 
-  LinearGradient get gradient =>
-      LinearGradient(colors: [primary, accent], begin: Alignment.topLeft, end: Alignment.bottomRight);
+  LinearGradient get gradient => LinearGradient(
+        colors: [primary, accent],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
 }
 
 /// 内置皮肤(青春活力向)。
@@ -77,142 +86,233 @@ class ThemeController extends ChangeNotifier {
   ThemeMode get mode => _mode;
 
   Future<void> load() async {
-    final prefs = await SharedPreferences.getInstance();
-    _skin = Skins.byId(prefs.getString(_keySkin));
-    _mode = ThemeMode.values[prefs.getInt(_keyMode) ?? 0];
-    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _skin = Skins.byId(prefs.getString(_keySkin));
+      _mode = ThemeMode.values[prefs.getInt(_keyMode) ?? 0];
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> setSkin(Skin skin) async {
     _skin = skin;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keySkin, skin.id);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_keySkin, skin.id);
+    } catch (_) {}
   }
 
   Future<void> setMode(ThemeMode mode) async {
     _mode = mode;
     notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setInt(_keyMode, mode.index);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_keyMode, mode.index);
+    } catch (_) {}
   }
 
   /// 强制全局重建(语言切换等非主题状态变化时复用此通知)。
   void refresh() => notifyListeners();
 
-  ThemeData light() => AppThemeFactory.build(_skin, Brightness.light);
-  ThemeData dark() => AppThemeFactory.build(_skin, Brightness.dark);
+  ThemeData light() => GlassThemeFactory.build(_skin, Brightness.light);
+  ThemeData dark() => GlassThemeFactory.build(_skin, Brightness.dark);
 }
 
 /// 全局主题控制器实例(main.dart 初始化时 load)。
 final themeController = ThemeController();
 
-/// 统一组件语言:全应用所有页面共享这一套。
-class AppThemeFactory {
+/// 全应用统一主题:Material 组件作为兜底(遗留页面/对话框),
+/// 页面自身一律使用 glass 组件 + token。
+class GlassThemeFactory {
   static ThemeData build(Skin skin, Brightness brightness) {
-    final scheme = ColorScheme.fromSeed(
-      seedColor: skin.primary,
+    final palette = brightness == Brightness.dark
+        ? GlassPalette.dark(skin.primary, skin.accent)
+        : GlassPalette.light(skin.primary, skin.accent);
+    final p = palette;
+
+    final base = ThemeData(
+      useMaterial3: true,
       brightness: brightness,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: p.accent,
+        brightness: brightness,
+      ).copyWith(
+        primary: p.accent,
+        onPrimary: p.onAccent,
+        secondary: p.accentAlt,
+        surface: p.cardTop,
+        onSurface: p.textPrimary,
+        onSurfaceVariant: p.textSecondary,
+        outline: p.separator,
+        error: p.critical,
+      ),
+      splashFactory: NoSplash.splashFactory,
+      scaffoldBackgroundColor: p.canvas,
+      canvasColor: p.canvas,
+      dividerColor: p.separator,
     );
 
-    final radius = BorderRadius.circular(16);
-
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: scheme,
-      scaffoldBackgroundColor: scheme.surfaceContainerLowest,
-      splashFactory: InkSparkle.splashFactory,
-
+    return base.copyWith(
+      textTheme: base.textTheme.copyWith(
+        displayLarge: GlassText.largeTitle(p),
+        headlineMedium: GlassText.title2(p),
+        titleLarge: GlassText.title3(p),
+        titleMedium: GlassText.headline(p),
+        bodyLarge: GlassText.bodyLarge(p),
+        bodyMedium: GlassText.body(p),
+        bodySmall: GlassText.label(p),
+        labelLarge: GlassText.headline(p),
+        labelMedium: GlassText.label(p),
+        labelSmall: GlassText.caption2(p),
+      ),
+      extensions: [palette],
       appBarTheme: AppBarTheme(
         elevation: 0,
-        scrolledUnderElevation: 0.5,
-        backgroundColor: scheme.surface,
-        foregroundColor: scheme.onSurface,
-        centerTitle: false,
-        titleTextStyle: TextStyle(
-          fontSize: 18,
-          fontWeight: FontWeight.w600,
-          color: scheme.onSurface,
-        ),
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        foregroundColor: p.textPrimary,
+        titleTextStyle: GlassText.headline(p),
+        iconTheme: IconThemeData(color: p.textPrimary, size: 22),
       ),
-
-      cardTheme: CardThemeData(
-        elevation: 0,
-        color: scheme.surface,
-        margin: EdgeInsets.zero,
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6)),
-        ),
-      ),
-
       dialogTheme: DialogThemeData(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        backgroundColor: scheme.surface,
+        backgroundColor: p.cardTop,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(GlassRadius.card + 4),
+        ),
+        titleTextStyle: GlassText.title3(p),
+        contentTextStyle: GlassText.body(p),
       ),
-
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: scheme.surface,
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        modalBarrierColor: Colors.black.withValues(alpha: 0.28),
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(GlassRadius.sheet),
+          ),
         ),
       ),
-
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        backgroundColor: p.isDark ? const Color(0xFF2A2D38) : const Color(0xFF1F2129),
+        contentTextStyle: const TextStyle(fontSize: 14, color: Colors.white),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        insetPadding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       ),
-
+      cardTheme: CardThemeData(
+        elevation: 0,
+        color: p.cardTop,
+        surfaceTintColor: Colors.transparent,
+        margin: EdgeInsets.zero,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(GlassRadius.card),
+          side: BorderSide(color: p.cardBorder, width: 0.8),
+        ),
+      ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          backgroundColor: p.accent,
+          foregroundColor: p.onAccent,
+          minimumSize: const Size(0, GlassSpace.touch),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          textStyle: GlassText.headline(p),
+          shape: const StadiumBorder(),
         ),
       ),
-
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          foregroundColor: p.accent,
+          minimumSize: const Size(0, GlassSpace.touch),
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          textStyle: GlassText.headline(p),
+          side: BorderSide(color: p.cardBorder, width: 0.8),
+          shape: const StadiumBorder(),
         ),
       ),
-
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: p.accent,
+          minimumSize: const Size(0, GlassSpace.touch),
+          textStyle: GlassText.body(p),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: p.textPrimary,
+          minimumSize: const Size(GlassSpace.touch, GlassSpace.touch),
+        ),
+      ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        // 无外描边,纯填充样式
+        fillColor: p.fieldFill,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        hintStyle: GlassText.body(p).copyWith(color: p.textMuted),
+        labelStyle: GlassText.label(p),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(GlassRadius.field),
           borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(GlassRadius.field),
           borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(24),
-          borderSide: BorderSide(color: scheme.primary.withValues(alpha: 0.6), width: 1.2),
+          borderRadius: BorderRadius.circular(GlassRadius.field),
+          borderSide: BorderSide(color: p.accent, width: 1.4),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
       ),
-
       listTileTheme: ListTileThemeData(
-        shape: RoundedRectangleBorder(borderRadius: radius),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      ),
-
-      navigationBarTheme: NavigationBarThemeData(
-        elevation: 0,
-        backgroundColor: scheme.surface,
-        indicatorColor: scheme.primaryContainer,
-        labelTextStyle: WidgetStatePropertyAll(
-          TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        iconColor: p.textSecondary,
+        textColor: p.textPrimary,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(GlassRadius.card),
         ),
       ),
-
       dividerTheme: DividerThemeData(
-        color: scheme.outlineVariant.withValues(alpha: 0.5),
-        space: 1,
+        color: p.separator,
+        thickness: 0.5,
+        space: 0.5,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: p.cardTop,
+        surfaceTintColor: Colors.transparent,
+        elevation: 12,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
+        textStyle: GlassText.body(p),
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: p.accent,
+        linearTrackColor: p.separator,
+        circularTrackColor: p.separator,
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: p.isDark ? const Color(0xFF2A2D38) : const Color(0xFF1F2129),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        textStyle: const TextStyle(fontSize: 12, color: Colors.white),
+      ),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
+        },
       ),
     );
   }

@@ -1,4 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'theme/glass_tokens.dart';
+import 'widgets/glass.dart';
 
 /// 全局 ScaffoldMessenger 句柄(挂在 MaterialApp 上)。
 final rootScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -15,14 +18,23 @@ void showToast(
   final messenger = rootScaffoldMessengerKey.currentState;
   if (messenger == null) return;
 
-  final (icon, bg) = switch (type) {
-    ToastType.success => (Icons.check_circle_outline, Colors.green.shade600),
-    ToastType.error => (Icons.cancel_outlined, Colors.red.shade400),
-    ToastType.info => (Icons.info_outline, const Color(0xFF323232)),
+  final ctx = rootScaffoldMessengerKey.currentContext;
+  final palette = ctx == null
+      ? null
+      : (Theme.of(ctx).extension<GlassPalette>() ??
+          GlassPalette.light(const Color(0xFF6553E0), const Color(0xFFA78BFA)));
+  final accent = switch (type) {
+    ToastType.success => palette?.good ?? const Color(0xFF248A52),
+    ToastType.error => palette?.critical ?? const Color(0xFFD70015),
+    ToastType.info => palette?.textSecondary ?? const Color(0xFF5C5C66),
+  };
+  final icon = switch (type) {
+    ToastType.success => Icons.check_circle_rounded,
+    ToastType.error => Icons.error_rounded,
+    ToastType.info => Icons.info_rounded,
   };
 
   // 桌面宽窗口下限制最大宽度,避免 toast 横贯全屏。
-  final ctx = rootScaffoldMessengerKey.currentContext;
   final maxWidth =
       (ctx != null ? MediaQuery.sizeOf(ctx).width * 0.85 : 560.0)
           .clamp(320.0, 600.0)
@@ -34,23 +46,36 @@ void showToast(
       SnackBar(
         behavior: SnackBarBehavior.floating,
         width: maxWidth,
-        backgroundColor: bg,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        elevation: 0,
+        backgroundColor: Colors.transparent,
+        padding: EdgeInsets.zero,
+        margin: const EdgeInsets.only(bottom: 8),
         duration: duration ??
             Duration(seconds: type == ToastType.error ? 5 : 2),
-        content: Row(
-          children: [
-            Icon(icon, color: Colors.white, size: 20),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                message,
-                style: const TextStyle(color: Colors.white),
-                maxLines: 4,
-                overflow: TextOverflow.ellipsis,
+        content: GlassContainer(
+          radius: 20,
+          blur: true,
+          padding: const EdgeInsets.symmetric(
+              horizontal: GlassSpace.lg, vertical: GlassSpace.md),
+          child: Row(
+            children: [
+              Icon(icon, color: accent, size: 20),
+              const SizedBox(width: GlassSpace.sm),
+              Expanded(
+                child: Text(
+                  message,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.35,
+                    fontWeight: FontWeight.w500,
+                    color: palette?.textPrimary ?? Colors.white,
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -25,6 +25,16 @@ class CallManager {
   final LittleLawEngine engine;
   List<String> iceServers;
 
+  /// TURN 凭据(设置页配置):CGNAT 下通话必须靠中继兜底,
+  /// 旧版只把凭据给了 WebRTC 链路,通话侧永远拿不到 → 打洞失败即断。
+  String? _turnUsername;
+  String? _turnCredential;
+
+  void configureTurn({String? username, String? credential}) {
+    _turnUsername = username;
+    _turnCredential = credential;
+  }
+
   final _stateChanges = StreamController<CallStateChange>.broadcast();
   Stream<CallStateChange> get stateChanges => _stateChanges.stream;
 
@@ -59,7 +69,16 @@ class CallManager {
   bool get speakerOn => _speakerOn;
 
   Map<String, dynamic> _rtcConfig() => {
-        'iceServers': [for (final s in iceServers) {'urls': s}],
+        'iceServers': [
+          for (final s in iceServers)
+            s.startsWith('turn')
+                ? {
+                    'urls': s,
+                    'username': _turnUsername,
+                    'credential': _turnCredential,
+                  }
+                : {'urls': s},
+        ],
         'sdpSemantics': 'unified-plan',
       };
 
@@ -82,17 +101,31 @@ class CallManager {
 
   // ------------------------------------------------------------ 发起
 
-  Future<void> startCall(String peerId, {required bool video}) async {
-    if (_state != CallState.idle) return;
+  Future<bool> startCall(String peerId, {required bool video}) async {
+    if (_state != CallState.idle) return false;
+    // 没有任何活链路(局域网 gRPC / WebRTC 均未建立)时,callOffer 会被
+    // _pushLive 直接丢弃、不进离线邮箱:主叫会白等 45 秒超时。这里提前
+    // 失败并让 UI 明确提示。
+    if (!engine.isOnline(peerId)) return false;
     _peerId = peerId;
     _video = video;
     _callId = const Uuid().v4();
     // 同步先占状态:openUserMedia 有秒级 await,双击发起会创建两个 PC
-    //(第一个 PC 与摄像头/麦克风轨道永不释放),失败时 teardown 复位。
+    // (第一个 PC 与摄像头/麦克风轨道永不释放),失败时 teardown 复位。
     _setState(CallState.outgoing);
+    final callId = _callId;
     try {
       await _openUserMedia(video);
+      // 竞态:打开摄像头期间用户已挂断/对方已取消 → 不要继续建 PC、发 offer。
+      if (_state != CallState.outgoing || _callId != callId) {
+        await _teardown('cancelled');
+        return false;
+      }
       _pc = await _createPc();
+      if (_state != CallState.outgoing || _callId != callId) {
+        await _teardown('cancelled');
+        return false;
+      }
       final offer = await _pc!.createOffer();
       await _pc!.setLocalDescription(offer);
       engine.sync.sendEnvelope(peerId, Envelope(
@@ -103,6 +136,7 @@ class CallManager {
     } catch (e) {
       await _teardown('startCall failed: $e');
     }
+    return _state == CallState.outgoing;
   }
 
   // ------------------------------------------------------------ 接听/拒绝
@@ -113,8 +147,13 @@ class CallManager {
     _ringTimeout?.cancel();
     // 同步先占状态(重入保护,同 startCall)。
     _setState(CallState.connecting);
+    final callId = _callId;
     try {
       await _openUserMedia(_video);
+      if (_state != CallState.connecting || _callId != callId) {
+        await _teardown('cancelled');
+        return;
+      }
       _pc = await _createPc();
       await _pc!.setRemoteDescription(
           RTCSessionDescription(offer.sdp, 'offer'));
@@ -321,29 +360,41 @@ class CallManager {
         .add(CallStateChange(s, peerId: _peerId, video: _video));
   }
 
+  bool _tearingDown = false;
+
   Future<void> _teardown(String reason) async {
-    _ringTimeout?.cancel();
-    final wasActive = _state != CallState.idle;
-    _state = CallState.ended;
-    _pendingOffer = null;
-    _earlyCandidates.clear();
-    if (_answeredCallIds.length > 64) _answeredCallIds.clear();
+    // 重入保护:pc.close() 会同步回调 onConnectionState=closed 再次进入
+    // _teardown(旧版递归两次,重复发出 ended 事件、重复释放轨道)。
+    if (_tearingDown) return;
+    _tearingDown = true;
     try {
-      await _pc?.close();
-    } catch (_) {}
-    _pc = null;
-    try {
-      await _localStream?.dispose();
-    } catch (_) {}
-    _localStream = null;
-    localRenderer.srcObject = null;
-    remoteRenderer.srcObject = null;
-    if (wasActive) {
-      _stateChanges.add(CallStateChange(CallState.ended,
-          peerId: _peerId, video: _video, error: reason));
+      _ringTimeout?.cancel();
+      final wasActive = _state != CallState.idle;
+      final peer = _peerId;
+      final video = _video;
+      _state = CallState.ended;
+      _pendingOffer = null;
+      _earlyCandidates.clear();
+      if (_answeredCallIds.length > 64) _answeredCallIds.clear();
+      try {
+        await _pc?.close();
+      } catch (_) {}
+      _pc = null;
+      try {
+        await _localStream?.dispose();
+      } catch (_) {}
+      _localStream = null;
+      localRenderer.srcObject = null;
+      remoteRenderer.srcObject = null;
+      if (wasActive) {
+        _stateChanges.add(CallStateChange(CallState.ended,
+            peerId: peer, video: video, error: reason));
+      }
+      _state = CallState.idle;
+      _callId = null;
+      _peerId = null;
+    } finally {
+      _tearingDown = false;
     }
-    _state = CallState.idle;
-    _callId = null;
-    _peerId = null;
   }
 }

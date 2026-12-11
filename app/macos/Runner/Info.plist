@@ -22,6 +22,9 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<!-- LaunchServices 层禁止多开;重复点击/打开时激活现有窗口 -->
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>
@@ -34,5 +37,8 @@
 	<string>扫码配对与视频通话</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>语音/视频通话</string>
+	<!-- 液态玻璃渲染器:启用 Flutter GPU -->
+	<key>FLTEnableFlutterGPU</key>
+	<true/>
 </dict>
 </plist>

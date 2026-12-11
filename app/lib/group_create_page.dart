@@ -1,9 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'chat_page.dart';
 import 'i18n.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 新建群聊:群名 + 从已配对设备多选成员。
 class GroupCreatePage extends StatefulWidget {
@@ -49,48 +51,80 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
   @override
   Widget build(BuildContext context) {
     final peers = widget.engine.peers;
-    return Scaffold(
-      appBar: AppBar(title: Text(L10n.t('group.create'))),
+    final p = GlassPalette.of(context);
+    return GlassScaffold(
+      title: L10n.t('group.create'),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.zero,
         children: [
-          TextField(
-            controller: _nameCtrl,
-            autofocus: true,
-            decoration: InputDecoration(labelText: L10n.t('group.nameLabel')),
+          const SectionHeader('群名称'),
+          GlassGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(GlassSpace.sm),
+                child: GlassTextField(
+                  controller: _nameCtrl,
+                  autofocus: true,
+                  hint: '输入群名称',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
-          Text('选择成员(${_selected.length}/${peers.length})',
-              style:
-                  const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-          const SizedBox(height: 4),
-          for (final p in peers)
-            CheckboxListTile(
-              value: _selected.contains(p.deviceId),
-              onChanged: (v) => setState(() {
-                if (v == true) {
-                  _selected.add(p.deviceId);
-                } else {
-                  _selected.remove(p.deviceId);
-                }
-              }),
-              title: Text(p.deviceName),
-              subtitle: Text(
-                p.deviceModel.isNotEmpty ? p.deviceModel : p.platform,
-                style: const TextStyle(fontSize: 12),
-              ),
-              secondary: Icon(
-                p.platform == 'android' || p.platform == 'ios'
-                    ? Icons.smartphone
-                    : Icons.computer_outlined,
-              ),
+          SectionHeader('选择成员(${_selected.length}/${peers.length})'),
+          GlassGroup(
+            dividerIndent: 62,
+            children: [
+              for (final peer in peers)
+                GlassRow(
+                  leading: CircleAvatar(
+                    radius: 18,
+                    backgroundColor: p.accentTint,
+                    child: Icon(
+                      peer.platform == 'android' || peer.platform == 'ios'
+                          ? Icons.smartphone
+                          : Icons.computer_outlined,
+                      size: 18,
+                      color: p.accent,
+                    ),
+                  ),
+                  title: peer.deviceName,
+                  subtitle: peer.deviceModel.isNotEmpty
+                      ? peer.deviceModel
+                      : peer.platform,
+                  trailing: Icon(
+                    _selected.contains(peer.deviceId)
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked_rounded,
+                    color: _selected.contains(peer.deviceId)
+                        ? p.accent
+                        : p.textMuted,
+                    size: 22,
+                  ),
+                  onTap: () => setState(() {
+                    if (!_selected.remove(peer.deviceId)) {
+                      _selected.add(peer.deviceId);
+                    }
+                  }),
+                ),
+              if (peers.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(GlassSpace.lg),
+                  child: Text(L10n.t('group.noCandidates'),
+                      style: GlassText.caption(p)),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.xl, GlassSpace.gutter, 0),
+            child: GlassButton(
+              label: L10n.t('group.createBtn'),
+              icon: Icons.group_add_outlined,
+              expand: true,
+              onPressed: _create,
             ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _create,
-            icon: const Icon(Icons.group_add_outlined),
-            label: Text(L10n.t('group.createBtn')),
           ),
+          const SizedBox(height: GlassSpace.xxl),
         ],
       ),
     );

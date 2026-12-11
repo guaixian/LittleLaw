@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backup.dart';
+import 'globals.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'webrtc_link.dart';
+import 'widgets/glass.dart';
 
 /// 设置页:WebRTC ICE 服务器(STUN/TURN)配置。
 class SettingsPage extends StatefulWidget {
@@ -36,6 +39,16 @@ class SettingsPage extends StatefulWidget {
   static Future<bool> loadUpnpEnabled() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_keyUpnpEnabled) ?? false;
+  }
+
+  /// TURN 用户名/密码(启动时加载,供 WebRTC 链路与音视频通话共用)。
+  static Future<(String?, String?)> loadTurnCredentials() async {
+    final prefs = await SharedPreferences.getInstance();
+    String? norm(String? v) => (v == null || v.trim().isEmpty) ? null : v.trim();
+    return (
+      norm(prefs.getString(_keyTurnUsername)),
+      norm(prefs.getString(_keyTurnCredential)),
+    );
   }
 
   @override
@@ -109,138 +122,143 @@ class _SettingsPageState extends State<SettingsPage> {
         username: _turnUserCtrl.text.trim().isEmpty ? null : _turnUserCtrl.text.trim(),
         credential:
             _turnPassCtrl.text.trim().isEmpty ? null : _turnPassCtrl.text.trim());
+    // 通话与链路共用同一份 TURN 凭据(旧版通话侧拿不到,打洞失败即断)。
+    callManager?.configureTurn(
+        username: _turnUserCtrl.text.trim().isEmpty ? null : _turnUserCtrl.text.trim(),
+        credential:
+            _turnPassCtrl.text.trim().isEmpty ? null : _turnPassCtrl.text.trim());
     showToast('已保存,中转服务器与 UPnP 设置在下次启动生效', type: ToastType.success);
   }
 
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const GlassScaffold(
+        title: '设置',
+        body: Center(child: CircularProgressIndicator()),
+      );
     }
-    return Scaffold(
-      appBar: AppBar(title: const Text('设置')),
+    final p = GlassPalette.of(context);
+    return GlassScaffold(
+      title: '设置',
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.only(bottom: 0),
         children: [
-          // 中转服务器
-          Row(
+          const SectionHeader('中转服务器'),
+          GlassGroup(
             children: [
-              const Text('中转服务器(可选)',
-                  style: TextStyle(fontWeight: FontWeight.bold)),
-              const SizedBox(width: 8),
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _rcConnected ? Colors.green : Colors.grey,
+              GlassRow(
+                icon: Icons.cloud_outlined,
+                title: '中转服务器(可选)',
+                subtitle: _rcConnected ? '已连接' : '未连接',
+                trailing: StatusDot(
+                  color: _rcConnected ? p.good : p.textMuted,
+                  size: 9,
+                  ring: false,
                 ),
               ),
-              const SizedBox(width: 4),
-              Text(_rcConnected ? '已连接' : '未连接',
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    GlassSpace.lg, 4, GlassSpace.lg, GlassSpace.md),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '配置后:重启自动重连远程设备、离线消息经服务器暂存送达、'
+                      '远程配对一扫即成。留空 = 内置公共服务 littlelaw.joywiki.cc;'
+                      '填 off = 关闭(纯 NoServer);或填自建地址。',
+                      style: GlassText.caption(p),
+                    ),
+                    const SizedBox(height: GlassSpace.sm),
+                    GlassTextField(
+                      controller: _rendezvousCtrl,
+                      hint: '留空默认 wss://littlelaw.joywiki.cc/ws',
+                      style: GlassText.mono(p),
+                    ),
+                  ],
+                ),
+              ),
+              GlassRow(
+                icon: Icons.router_outlined,
+                title: 'UPnP 端口映射',
+                subtitle: '在路由器上映射端口,获得公网直连端点。会公布当前公网 IP:端口,'
+                    '内容仍全程加密。默认关闭。',
+                trailing: Switch.adaptive(
+                  value: _upnpEnabled,
+                  activeThumbColor: p.accent,
+                  onChanged: (v) => setState(() => _upnpEnabled = v),
+                ),
+              ),
             ],
           ),
-          const SizedBox(height: 4),
-          const Text('配置后:重启自动重连远程设备、离线消息经服务器暂存送达、'
-              '远程配对一扫即成。留空 = 内置公共服务 littlelaw.joywiki.cc;'
-              '填 off = 关闭(纯 NoServer);或填自建地址。',
-              style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _rendezvousCtrl,
-            decoration: const InputDecoration(
-              labelText: '服务器 WebSocket 地址',
-              hintText: '留空默认 wss://littlelaw.joywiki.cc/ws',
+          const SectionHeader('STUN / TURN'),
+          GlassGroup(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                    GlassSpace.lg, GlassSpace.sm, GlassSpace.lg, GlassSpace.sm),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'STUN 用于跨互联网打洞时获取本机公网地址(无状态"照妖镜",'
+                      '不经手数据);TURN 是 CGNAT 下打洞失败时的兜底中继。',
+                      style: GlassText.caption(p),
+                    ),
+                    const SizedBox(height: GlassSpace.sm),
+                    GlassTextField(
+                      controller: _iceCtrl,
+                      hint: 'stun:stun.l.google.com:19302',
+                      minLines: 5,
+                      maxLines: 8,
+                      style: GlassText.mono(p),
+                    ),
+                    const SizedBox(height: GlassSpace.md),
+                    GlassTextField(
+                      controller: _turnUserCtrl,
+                      hint: 'TURN 用户名(可选)',
+                    ),
+                    const SizedBox(height: GlassSpace.sm),
+                    GlassTextField(
+                      controller: _turnPassCtrl,
+                      hint: 'TURN 密码(可选)',
+                      obscureText: true,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.md, GlassSpace.gutter, 0),
+            child: GlassButton(
+              label: '保存',
+              icon: Icons.check_rounded,
+              expand: true,
+              onPressed: _save,
             ),
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
           ),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('UPnP 端口映射'),
-            subtitle: const Text(
-                '在家庭路由器上映射端口,获得公网直连端点(与 WebRTC 竞速建连)。'
-                '会向中转服务器公布当前公网 IP:端口,内容仍全程加密。默认关闭。'),
-            value: _upnpEnabled,
-            onChanged: (v) => setState(() => _upnpEnabled = v),
+          const SectionHeader('备份与恢复'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.backup_outlined,
+                title: '创建备份',
+                subtitle: '打包身份、配对与聊天记录,口令加密',
+                chevron: true,
+                onTap: _createBackup,
+              ),
+              GlassRow(
+                icon: Icons.restore_outlined,
+                title: '恢复备份',
+                subtitle: '沿用原身份,好友无需重新配对',
+                chevron: true,
+                onTap: _restoreBackup,
+              ),
+            ],
           ),
-          const SizedBox(height: 20),
-          const Text('STUN 服务器(每行一个)',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          const Text('用于跨互联网打洞时获取本机公网地址。无状态"照妖镜"服务,'
-              '不经手任何数据。', style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _iceCtrl,
-            maxLines: 5,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              hintText: 'stun:stun.l.google.com:19302',
-            ),
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-          ),
-          const SizedBox(height: 16),
-          const Text('TURN 中继(可选)',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          const Text('运营商 CGNAT 下打洞失败时的兜底中继。在上面的服务器列表加一行\n'
-              'turn:你的服务器:3478,并在此填用户名/密码。',
-              style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _turnUserCtrl,
-            decoration: const InputDecoration(
-                border: OutlineInputBorder(), labelText: 'TURN 用户名'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _turnPassCtrl,
-            obscureText: true,
-            decoration: const InputDecoration(
-                border: OutlineInputBorder(), labelText: 'TURN 密码'),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(onPressed: _save, child: const Text('保存')),
-          const SizedBox(height: 28),
-          const Text('备份与恢复',
-              style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 4),
-          const Text('把设备身份、全部配对与聊天记录打成加密包(AES-256-GCM,'
-              '口令派生密钥)。恢复到新设备后沿用原身份,好友无需重新配对。',
-              style: TextStyle(fontSize: 12)),
-          const SizedBox(height: 8),
-          LayoutBuilder(builder: (ctx, c) {
-            final backup = OutlinedButton.icon(
-              icon: const Icon(Icons.backup_outlined),
-              label: const Text('创建备份', maxLines: 1),
-              onPressed: _createBackup,
-            );
-            final restore = OutlinedButton.icon(
-              icon: const Icon(Icons.restore_outlined),
-              label: const Text('恢复备份', maxLines: 1),
-              onPressed: _restoreBackup,
-            );
-            if (c.maxWidth < 400) {
-              // 窄屏竖排,避免两个按钮横向溢出。
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  backup,
-                  const SizedBox(height: 8),
-                  restore,
-                ],
-              );
-            }
-            return Row(
-              children: [
-                Expanded(child: backup),
-                const SizedBox(width: 8),
-                Expanded(child: restore),
-              ],
-            );
-          }),
+          const SizedBox(height: GlassSpace.xxl),
         ],
       ),
     );

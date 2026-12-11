@@ -38,14 +38,14 @@ class PairResult {
     required this.peerInfo,
     required this.token,
     required this.observedFingerprint,
-  })  : accepted = true,
-        message = '';
+  }) : accepted = true,
+       message = '';
 
   PairResult.rejected(this.message)
-      : accepted = false,
-        peerInfo = null,
-        token = null,
-        observedFingerprint = null;
+    : accepted = false,
+      peerInfo = null,
+      token = null,
+      observedFingerprint = null;
 
   final bool accepted;
   final pb.DeviceInfo? peerInfo;
@@ -93,8 +93,11 @@ class PairingManager extends pbg.PairingServiceBase {
   /// 配对关系变化回调(引擎用于同步中转服务器的订阅列表)。
   void Function()? onPeersChanged;
 
-  /// 解绑完成回调(引擎用于发 PeerRemoved 事件 + forceDisconnect)。
-  void Function(String deviceId)? onPeerRemoved;
+  /// 解绑完成回调（设备 ID、名称、是否由对端发起）。
+  void Function(String deviceId, String deviceName, bool remote)? onPeerRemoved;
+
+  /// 会话落库删除后回调，用于仅清理引擎收件目录内的附件。
+  void Function(String deviceId, List<Message> messages)? onPeerDataWipe;
 
   void _notifyPeersChanged() => onPeersChanged?.call();
 
@@ -117,15 +120,15 @@ class PairingManager extends pbg.PairingServiceBase {
   Stream<PairRequestEvent> get requests => _requestsController.stream;
 
   pb.DeviceInfo get myInfo => pb.DeviceInfo(
-        deviceId: identity.deviceId,
-        deviceName: identity.deviceName,
-        platform: Identity.platformName(),
-        certFingerprint: identity.fingerprint,
-        port: grpcPort,
-        protocolVersion: DiscoveryProtocol.version,
-        deviceModel: identity.deviceModel,
-        certDer: Identity.derOfCertPem(identity.certPem),
-      );
+    deviceId: identity.deviceId,
+    deviceName: identity.deviceName,
+    platform: Identity.platformName(),
+    certFingerprint: identity.fingerprint,
+    port: grpcPort,
+    protocolVersion: DiscoveryProtocol.version,
+    deviceModel: identity.deviceModel,
+    certDer: Identity.derOfCertPem(identity.certPem),
+  );
 
   // ---------------------------------------------------------- 服务端
 
@@ -138,7 +141,9 @@ class PairingManager extends pbg.PairingServiceBase {
 
   @override
   Future<pb.PairResponse> requestPair(
-      ServiceCall call, pb.PairRequest request) async {
+    ServiceCall call,
+    pb.PairRequest request,
+  ) async {
     final requester = request.requester;
     final host = _remoteHost(call);
     // 基础校验。
@@ -149,12 +154,18 @@ class PairingManager extends pbg.PairingServiceBase {
     }
     if (requester.protocolVersion != DiscoveryProtocol.version) {
       return pb.PairResponse(
-          accepted: false, message: 'protocol version mismatch');
+        accepted: false,
+        message: 'protocol version mismatch',
+      );
     }
     // 请求方证书必须携带且与宣称指纹一致(两阶段提交的验签依据)。
     final certDer = requester.certDer;
-    if (certDer.isEmpty || sha256.convert(certDer).toString() != requester.certFingerprint) {
-      return pb.PairResponse(accepted: false, message: 'requester cert invalid');
+    if (certDer.isEmpty ||
+        sha256.convert(certDer).toString() != requester.certFingerprint) {
+      return pb.PairResponse(
+        accepted: false,
+        message: 'requester cert invalid',
+      );
     }
     if (_rateLimited(host)) {
       return pb.PairResponse(accepted: false, message: 'too many requests');
@@ -167,8 +178,14 @@ class PairingManager extends pbg.PairingServiceBase {
       return pb.PairResponse(accepted: false, message: 'too many pending');
     }
     // 同一设备重复请求:踢掉旧的,以新的为准。
+    // 必须同时匹配证书指纹:否则任意未配对主机只要自报他人 deviceId 就能
+    // 顶掉正在进行的配对(请求方被踢 → 配对被拒),而指纹校验在下面才做。
     final stale = _pending.entries
-        .where((e) => e.value.requester.deviceId == requester.deviceId)
+        .where(
+          (e) =>
+              e.value.requester.deviceId == requester.deviceId &&
+              e.value.requester.certFingerprint == requester.certFingerprint,
+        )
         .map((e) => e.key)
         .toList();
     for (final key in stale) {
@@ -188,11 +205,15 @@ class PairingManager extends pbg.PairingServiceBase {
     if (existing != null &&
         existing.certFingerprint != requester.certFingerprint) {
       return pb.PairResponse(
-          accepted: false, message: 'fingerprint changed; unpair first');
+        accepted: false,
+        message: 'fingerprint changed; unpair first',
+      );
     }
 
     final pin = Identity.computeSasPin(
-        identity.fingerprint, requester.certFingerprint);
+      identity.fingerprint,
+      requester.certFingerprint,
+    );
     final event = PairRequestEvent(
       requestId: request.requestId.isNotEmpty
           ? request.requestId
@@ -207,8 +228,10 @@ class PairingManager extends pbg.PairingServiceBase {
 
     var accepted = false;
     try {
-      accepted = await event.completer.future.timeout(requestTimeout,
-          onTimeout: () => false);
+      accepted = await event.completer.future.timeout(
+        requestTimeout,
+        onTimeout: () => false,
+      );
     } finally {
       _pending.remove(event.requestId);
     }
@@ -254,7 +277,9 @@ class PairingManager extends pbg.PairingServiceBase {
   /// 用请求时携带的证书公钥验——纯转发者没有发起方私钥,无法伪造。
   @override
   Future<pb.PairConfirmResponse> confirmPair(
-      ServiceCall call, pb.PairConfirmRequest request) async {
+    ServiceCall call,
+    pb.PairConfirmRequest request,
+  ) async {
     final staged = _staged[request.requestId];
     if (staged == null) {
       return pb.PairConfirmResponse(ok: false, message: 'no staged pairing');
@@ -264,7 +289,8 @@ class PairingManager extends pbg.PairingServiceBase {
     }
     final certDer = base64Decode(staged.peer.certDerBase64);
     final msg = ascii.encode(
-        'pair-confirm-v1|${request.requestId}|${staged.nonce}|${identity.fingerprint}');
+      'pair-confirm-v1|${request.requestId}|${staged.nonce}|${identity.fingerprint}',
+    );
     if (!Identity.verifyWithCertDer(certDer, msg, request.signature)) {
       return pb.PairConfirmResponse(ok: false, message: 'bad signature');
     }
@@ -273,18 +299,20 @@ class PairingManager extends pbg.PairingServiceBase {
     final rotated = rotateSessionToken(staged.token, certDer);
     final p = staged.peer;
     _purgeTombstoneFor(p.deviceId);
-    store.upsertPeer(Peer(
-      deviceId: p.deviceId,
-      deviceName: p.deviceName,
-      platform: p.platform,
-      certFingerprint: p.certFingerprint,
-      token: rotated,
-      deviceModel: p.deviceModel,
-      certDerBase64: p.certDerBase64,
-      lastHost: p.lastHost,
-      lastPort: p.lastPort,
-      pairedAtMs: p.pairedAtMs,
-    ));
+    store.upsertPeer(
+      Peer(
+        deviceId: p.deviceId,
+        deviceName: p.deviceName,
+        platform: p.platform,
+        certFingerprint: p.certFingerprint,
+        token: rotated,
+        deviceModel: p.deviceModel,
+        certDerBase64: p.certDerBase64,
+        lastHost: p.lastHost,
+        lastPort: p.lastPort,
+        pairedAtMs: p.pairedAtMs,
+      ),
+    );
     _notifyPeersChanged();
     return pb.PairConfirmResponse(ok: true);
   }
@@ -293,7 +321,9 @@ class PairingManager extends pbg.PairingServiceBase {
   /// 未认证接口:只允许取消 requester_id 与挂起请求发起方一致的条目。
   @override
   Future<pb.PairCancelResponse> cancelPair(
-      ServiceCall call, pb.PairCancelRequest request) async {
+    ServiceCall call,
+    pb.PairCancelRequest request,
+  ) async {
     final event = _pending[request.requestId];
     if (event != null && event.requester.deviceId == request.requesterId) {
       _pending.remove(request.requestId);
@@ -305,48 +335,87 @@ class PairingManager extends pbg.PairingServiceBase {
 
   @override
   Future<pb.UnpairResponse> unpair(
-      ServiceCall call, pb.UnpairRequest request) async {
+    ServiceCall call,
+    pb.UnpairRequest request,
+  ) async {
     final peer = Auth.verify(call, store);
     if (peer.deviceId != request.deviceId) {
       throw GrpcError.permissionDenied('device mismatch');
     }
-    _wipePeer(peer.deviceId);
+    _wipePeer(peer.deviceId, remote: true);
     return pb.UnpairResponse(ok: true);
   }
 
-  /// 本地数据清除 + 墓碑会话 + 解绑出箱(Telegram 模式:双端各自归零)。
-  /// 解绑会触发 onPeerRemoved(旧版不发事件,桌面会话列表残留到重启)。
-  void _wipePeer(String deviceId, {bool queueNotice = false}) {
+  /// 本地信任、消息、会话水位与附件引用全部归零。不要在数据库里保留
+  /// “解绑墓碑会话”：用户要求退出聊天并清空数据，提示由 PeerRemoved 事件
+  /// 以 toast/对话框展示，而不是伪装成一条聊天消息。
+  void _wipePeer(
+    String deviceId, {
+    bool queueNotice = false,
+    bool remote = false,
+  }) {
     final peer = store.getPeer(deviceId);
     final convId = Store.convIdFor(identity.deviceId, deviceId);
     final name = peer?.deviceName ?? deviceId.substring(0, 8);
-    store.clearConversation(convId, removeConversation: false);
     if (queueNotice && peer != null) {
       // 对端离线没收到通知:进 outbox,链路恢复后引擎补发 UnpairNotice。
       store.queueUnpairNotice(peer);
     }
+    final removedMessages = store.deleteConversation(
+      convId,
+      purgeTombstones: true,
+    );
     store.compactOps(deviceId, 1 << 62);
     store.removePeer(deviceId);
     store.removeFromAllGroups(deviceId);
-    // 墓碑系统消息(本地):会话保留在列表里,带解绑说明,可手动清除。
-    store.ensureConversation(convId, deviceId);
-    store.insertMessage(Message(
-      msgId: const Uuid().v4(),
-      convId: convId,
-      senderId: identity.deviceId,
-      lamport: store.nextLamport(convId),
-      createdAtMs: DateTime.now().millisecondsSinceEpoch,
-      kind: Message.kindSystem,
-      text: '已与 $name 解除配对,聊天记录已删除',
-      sendState: Message.sendOk,
-    ));
-    onPeerRemoved?.call(deviceId);
+    onPeerDataWipe?.call(deviceId, removedMessages);
+    onPeerRemoved?.call(deviceId, name, remote);
+  }
+
+  /// 补发离线期间排队的解绑通知。
+  ///
+  /// 对方离线时 `unpairWith` 只能入箱;但本地随即删除了 peer 行,对方
+  /// 连进来会被 `Auth.verify` 拒绝,`onSessionUp` 永远不会为该 peer 触发
+  /// ——旧实现的"链路恢复后补发"是死代码。这里用出箱里保存的地址 +
+  /// 指纹 pin + 旧令牌【主动拨回去】调用 Unpair,成功才清箱。
+  Future<void> flushUnpairOutbox() async {
+    if (_disposed) return;
+    for (final entry in store.unpairOutbox()) {
+      if (_disposed) return;
+      final host = entry.lastHost;
+      final port = entry.lastPort;
+      if (host == null || host.isEmpty || port == null) continue;
+      final ch = PeerChannel.connect(
+        host: host,
+        port: port,
+        pinnedFingerprint: entry.certFingerprint,
+        selfCertPem: identity.certPem,
+      );
+      try {
+        final client = pbg.PairingServiceClient(ch.channel);
+        await client
+            .unpair(
+              pb.UnpairRequest(deviceId: identity.deviceId),
+              options: CallOptions(
+                metadata: Auth.metadata(identity.deviceId, entry.token),
+                timeout: const Duration(seconds: 10),
+              ),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (_disposed) return;
+        store.clearUnpairNotice(entry.deviceId);
+      } catch (_) {
+        // 仍不可达:留在箱里,下个周期再试(地址会被发现层刷新)。
+      } finally {
+        await ch.shutdown();
+      }
+    }
   }
 
   /// 应用对端经信封送达的解绑通知(幂等:对端已不在 peers 表时跳过)。
   void applyRemoteUnpair(String peerId) {
     if (store.getPeer(peerId) == null) return;
-    _wipePeer(peerId, queueNotice: false);
+    _wipePeer(peerId, queueNotice: false, remote: true);
   }
 
   /// 解除配对(双端):通知对方 + 本地清除。
@@ -363,7 +432,8 @@ class PairingManager extends pbg.PairingServiceBase {
       await client.unpair(
         pb.UnpairRequest(deviceId: identity.deviceId),
         options: CallOptions(
-            metadata: Auth.metadata(identity.deviceId, peer.token)),
+          metadata: Auth.metadata(identity.deviceId, peer.token),
+        ),
       );
       notified = true;
     } catch (_) {
@@ -388,8 +458,12 @@ class PairingManager extends pbg.PairingServiceBase {
   /// 主动向发现的设备发起配对。
   ///
   /// 返回的 PIN 需展示给用户,与对端弹窗中的 PIN 核对一致后再让对方点同意。
-  Future<PairResult> requestPairWith(String host, int port,
-      {String? targetDeviceId}) async {
+  Future<PairResult> requestPairWith(
+    String host,
+    int port, {
+    String? targetDeviceId,
+    String? expectedFingerprint,
+  }) async {
     final requestId = const Uuid().v4();
     if (targetDeviceId != null && targetDeviceId.isNotEmpty) {
       _outgoingRequests[targetDeviceId] = (requestId, host, port);
@@ -404,12 +478,24 @@ class PairingManager extends pbg.PairingServiceBase {
         final client = pbg.PairingServiceClient(ch.channel);
         final resp = await client.requestPair(
           pb.PairRequest(requester: myInfo, requestId: requestId),
-          options:
-              CallOptions(timeout: requestTimeout + const Duration(seconds: 5)),
+          options: CallOptions(
+            timeout: requestTimeout + const Duration(seconds: 5),
+          ),
         );
         final observed = ch.observedFingerprint;
         if (!resp.accepted) {
           return PairResult.rejected(resp.message);
+        }
+        // 发现层(签名宣告)给出的指纹才是信任锚:TLS 观测值必须与它一致。
+        // 只比对响应体自报的 responder.certFingerprint 会形成循环自证——
+        // ARP 欺骗的中间人可以把自己的指纹塞进响应体,同时让两端的 PIN
+        // 仍由真实指纹算出并显示一致。
+        if (expectedFingerprint != null &&
+            expectedFingerprint.isNotEmpty &&
+            observed != expectedFingerprint) {
+          return PairResult.rejected(
+            'peer certificate does not match discovery, possible MITM',
+          );
         }
         if (observed == null || observed != resp.responder.certFingerprint) {
           // TLS 观测指纹与宣称指纹不一致:中间人嫌疑,拒绝并【不确认】,
@@ -418,13 +504,15 @@ class PairingManager extends pbg.PairingServiceBase {
         }
         // 指纹核验通过:两阶段提交第二阶段——签名确认。
         final msg = ascii.encode(
-            'pair-confirm-v1|$requestId|${resp.confirmNonce}|${resp.responder.certFingerprint}');
+          'pair-confirm-v1|$requestId|${resp.confirmNonce}|${resp.responder.certFingerprint}',
+        );
         final sig = identity.signMessage(msg);
         final confirm = await client.confirmPair(
           pb.PairConfirmRequest(
-              requestId: requestId,
-              requesterId: identity.deviceId,
-              signature: sig),
+            requestId: requestId,
+            requesterId: identity.deviceId,
+            signature: sig,
+          ),
           options: CallOptions(timeout: const Duration(seconds: 10)),
         );
         if (!confirm.ok) {
@@ -432,22 +520,23 @@ class PairingManager extends pbg.PairingServiceBase {
         }
         final offerToken = String.fromCharCodes(resp.sessionToken);
         // 本地入账:令牌轮换为 ECDH 派生值(与响应方落库值一致)。
-        final rotated =
-            rotateSessionToken(offerToken, resp.responder.certDer);
+        final rotated = rotateSessionToken(offerToken, resp.responder.certDer);
         final r = resp.responder;
         _purgeTombstoneFor(r.deviceId);
-        store.upsertPeer(Peer(
-          deviceId: r.deviceId,
-          deviceName: r.deviceName,
-          platform: r.platform,
-          certFingerprint: r.certFingerprint,
-          token: rotated,
-          deviceModel: r.deviceModel,
-          certDerBase64: base64Encode(r.certDer),
-          lastHost: host,
-          lastPort: port,
-          pairedAtMs: DateTime.now().millisecondsSinceEpoch,
-        ));
+        store.upsertPeer(
+          Peer(
+            deviceId: r.deviceId,
+            deviceName: r.deviceName,
+            platform: r.platform,
+            certFingerprint: r.certFingerprint,
+            token: rotated,
+            deviceModel: r.deviceModel,
+            certDerBase64: base64Encode(r.certDer),
+            lastHost: host,
+            lastPort: port,
+            pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        );
         _notifyPeersChanged();
         return PairResult.accepted(
           peerInfo: r,
@@ -458,9 +547,14 @@ class PairingManager extends pbg.PairingServiceBase {
         await ch.shutdown();
       }
     } finally {
-      // 异常路径同样清理(旧版残留过期条目)。
+      // 取消后用户可能立即重试:旧请求的 finally 只能清理它自己登记的
+      // requestId。若无条件按 deviceId 删除,会把第二次请求刚写入的条目
+      // 吃掉,导致第二次 cancelOutgoingRequest 找不到目标并一直等 RPC 超时。
       if (targetDeviceId != null) {
-        _outgoingRequests.remove(targetDeviceId);
+        final active = _outgoingRequests[targetDeviceId];
+        if (active != null && active.$1 == requestId) {
+          _outgoingRequests.remove(targetDeviceId);
+        }
       }
     }
   }
@@ -480,7 +574,9 @@ class PairingManager extends pbg.PairingServiceBase {
       final client = pbg.PairingServiceClient(ch.channel);
       await client.cancelPair(
         pb.PairCancelRequest(
-            requestId: requestId, requesterId: identity.deviceId),
+          requestId: requestId,
+          requesterId: identity.deviceId,
+        ),
         options: CallOptions(timeout: const Duration(seconds: 8)),
       );
     } catch (_) {
@@ -509,8 +605,10 @@ class PairingManager extends pbg.PairingServiceBase {
 
   /// (受邀方)应用对方的 offer 引导包:信任对方并入账。
   /// 引导包经带外通道到达,指纹即为信任锚,无需 PIN。
-  Peer acceptRemoteOffer(OobBlob blob,
-      {Duration maxAge = const Duration(minutes: 10)}) {
+  Peer acceptRemoteOffer(
+    OobBlob blob, {
+    Duration maxAge = const Duration(minutes: 10),
+  }) {
     if (!blob.isOffer) throw ArgumentError('不是 offer 引导包');
     if (blob.age > maxAge) throw StateError('引导包已过期,请对方重新生成');
     if (blob.deviceId == identity.deviceId) {
@@ -525,8 +623,7 @@ class PairingManager extends pbg.PairingServiceBase {
       certFingerprint: blob.fingerprint,
       token: rotateSessionToken(blob.token, blob.certDer),
       deviceModel: blob.deviceModel,
-      certDerBase64:
-          blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
+      certDerBase64: blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
       pairedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
     _purgeTombstoneFor(peer.deviceId);
@@ -563,8 +660,7 @@ class PairingManager extends pbg.PairingServiceBase {
       certFingerprint: blob.fingerprint,
       token: rotateSessionToken(pending, blob.certDer),
       deviceModel: blob.deviceModel,
-      certDerBase64:
-          blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
+      certDerBase64: blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
       pairedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
     _purgeTombstoneFor(peer.deviceId);
@@ -605,7 +701,9 @@ class PairingManager extends pbg.PairingServiceBase {
 
   @override
   Future<pb.TapPairResponse> pairWithTap(
-      ServiceCall call, pb.TapPairRequest request) async {
+    ServiceCall call,
+    pb.TapPairRequest request,
+  ) async {
     final requester = request.requester;
     if (requester.deviceId.isEmpty ||
         requester.certFingerprint.length != 64 ||
@@ -613,16 +711,30 @@ class PairingManager extends pbg.PairingServiceBase {
         requester.protocolVersion != DiscoveryProtocol.version) {
       return pb.TapPairResponse(accepted: false, message: 'invalid request');
     }
+    // 证书 DER 必须与宣称指纹一致:否则持有 tap 令牌的人可以填受害设备的
+    // deviceId/指纹、配自己的证书,覆盖已有 peer 的令牌 = 身份劫持。
+    final tapCertDer = requester.certDer;
+    if (tapCertDer.isEmpty ||
+        sha256.convert(tapCertDer).toString() != requester.certFingerprint) {
+      return pb.TapPairResponse(
+        accepted: false,
+        message: 'requester cert invalid',
+      );
+    }
     if (!_checkTapToken(request.tapToken)) {
       return pb.TapPairResponse(
-          accepted: false, message: 'tap token invalid or expired');
+        accepted: false,
+        message: 'tap token invalid or expired',
+      );
     }
     // 指纹变化防护:已配对 deviceId 重新 tap 必须先解绑。
     final existing = store.getPeer(requester.deviceId);
     if (existing != null &&
         existing.certFingerprint != requester.certFingerprint) {
       return pb.TapPairResponse(
-          accepted: false, message: 'fingerprint changed; unpair first');
+        accepted: false,
+        message: 'fingerprint changed; unpair first',
+      );
     }
     // 一次性:用后立即作废。
     _tapToken = null;
@@ -631,20 +743,22 @@ class PairingManager extends pbg.PairingServiceBase {
     final offerToken = Auth.newToken();
     // 落库令牌 = ECDH 轮换值;响应里仍回原始 offer 令牌,对方轮换后一致。
     _purgeTombstoneFor(requester.deviceId);
-    store.upsertPeer(Peer(
-      deviceId: requester.deviceId,
-      deviceName: requester.deviceName,
-      platform: requester.platform,
-      certFingerprint: requester.certFingerprint,
-      token: rotateSessionToken(offerToken, requester.certDer),
-      deviceModel: requester.deviceModel,
-      certDerBase64: requester.certDer.isEmpty
-          ? ''
-          : base64Encode(requester.certDer),
-      lastHost: _remoteHost(call),
-      lastPort: requester.port,
-      pairedAtMs: DateTime.now().millisecondsSinceEpoch,
-    ));
+    store.upsertPeer(
+      Peer(
+        deviceId: requester.deviceId,
+        deviceName: requester.deviceName,
+        platform: requester.platform,
+        certFingerprint: requester.certFingerprint,
+        token: rotateSessionToken(offerToken, requester.certDer),
+        deviceModel: requester.deviceModel,
+        certDerBase64: requester.certDer.isEmpty
+            ? ''
+            : base64Encode(requester.certDer),
+        lastHost: _remoteHost(call),
+        lastPort: requester.port,
+        pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
     _notifyPeersChanged();
     return pb.TapPairResponse(
       accepted: true,
@@ -656,8 +770,12 @@ class PairingManager extends pbg.PairingServiceBase {
   /// (读取方)一碰/一扫配对:连接载荷中的地址,出示 tap 令牌。
   /// [expectedFingerprint] 来自二维码/NFC 载荷(展示方证书指纹):
   /// 连接直接 pin 到该指纹——中间人无法在免 PIN 通道里冒充展示方。
-  Future<PairResult> pairViaTap(String host, int port, String tapToken,
-      String expectedFingerprint) async {
+  Future<PairResult> pairViaTap(
+    String host,
+    int port,
+    String tapToken,
+    String expectedFingerprint,
+  ) async {
     final ch = PeerChannel.connect(
       host: host,
       port: port,
@@ -679,18 +797,20 @@ class PairingManager extends pbg.PairingServiceBase {
       final rotated = rotateSessionToken(offerToken, resp.responder.certDer);
       final r = resp.responder;
       _purgeTombstoneFor(r.deviceId);
-      store.upsertPeer(Peer(
-        deviceId: r.deviceId,
-        deviceName: r.deviceName,
-        platform: r.platform,
-        certFingerprint: r.certFingerprint,
-        token: rotated,
-        deviceModel: r.deviceModel,
-        certDerBase64: base64Encode(r.certDer),
-        lastHost: host,
-        lastPort: port,
-        pairedAtMs: DateTime.now().millisecondsSinceEpoch,
-      ));
+      store.upsertPeer(
+        Peer(
+          deviceId: r.deviceId,
+          deviceName: r.deviceName,
+          platform: r.platform,
+          certFingerprint: r.certFingerprint,
+          token: rotated,
+          deviceModel: r.deviceModel,
+          certDerBase64: base64Encode(r.certDer),
+          lastHost: host,
+          lastPort: port,
+          pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
       _notifyPeersChanged();
       return PairResult.accepted(
         peerInfo: r,
@@ -719,14 +839,18 @@ class PairingManager extends pbg.PairingServiceBase {
 
   @override
   Future<pb.DeliverAnswerResponse> deliverAnswer(
-      ServiceCall call, pb.DeliverAnswerRequest request) async {
+    ServiceCall call,
+    pb.DeliverAnswerRequest request,
+  ) async {
     final pending = _pendingOfferToken;
     final at = _pendingOfferAt;
     if (pending == null ||
         at == null ||
         DateTime.now().difference(at) > const Duration(minutes: 10)) {
       return pb.DeliverAnswerResponse(
-          ok: false, message: 'no pending invite or expired');
+        ok: false,
+        message: 'no pending invite or expired',
+      );
     }
     // offer_token = 持有邀请二维码的物理证明。
     if (!Auth.constantTimeEquals(request.offerToken, pending)) {
@@ -747,13 +871,16 @@ class PairingManager extends pbg.PairingServiceBase {
   /// [inviterFingerprint] 邀请方证书指纹(来自 offer 引导包):回传连接
   /// 必须 pin 到它——offer 令牌是共享秘密,发给任意 TLS 终结者会被截获
   /// 并注入伪造 answer。
-  Future<void> deliverAnswerTo(String host, int port, String answerBlob,
-      String inviterFingerprint) async {
+  Future<void> deliverAnswerTo(
+    String host,
+    int port,
+    String answerBlob,
+    String inviterFingerprint,
+  ) async {
     final ch = PeerChannel.connect(
       host: host,
       port: port,
-      pinnedFingerprint:
-          inviterFingerprint.isEmpty ? null : inviterFingerprint,
+      pinnedFingerprint: inviterFingerprint.isEmpty ? null : inviterFingerprint,
       selfCertPem: identity.certPem,
     );
     try {
@@ -761,7 +888,10 @@ class PairingManager extends pbg.PairingServiceBase {
       final pending = _pendingOfferTokenForDelivery ?? '';
       final resp = await client.deliverAnswer(
         pb.DeliverAnswerRequest(
-            requester: myInfo, offerToken: pending, answerBlob: answerBlob),
+          requester: myInfo,
+          offerToken: pending,
+          answerBlob: answerBlob,
+        ),
         options: CallOptions(timeout: const Duration(seconds: 15)),
       );
       if (!resp.ok) throw StateError(resp.message);
@@ -774,14 +904,21 @@ class PairingManager extends pbg.PairingServiceBase {
   String? _pendingOfferTokenForDelivery;
 
   String _remoteHost(ServiceCall call) {
-    // grpc-dart 不直接暴露远端地址,配对回显用途,尽力而为。
+    // 真实调用方地址(用于限流键与 lastHost)。`:authority` 是客户端拨号
+    // 的目标地址(即本机自己),拿它做限流键会让所有来源共用一个桶,
+    // 任意主机 9 个请求即可锁死全设备配对。
+    final remote = call.remoteAddress;
+    if (remote != null) return remote.address;
     final authority = call.clientMetadata?[':authority'];
     if (authority == null) return '';
     final idx = authority.lastIndexOf(':');
     return idx > 0 ? authority.substring(0, idx) : authority;
   }
 
+  bool _disposed = false;
+
   Future<void> dispose() async {
+    _disposed = true;
     for (final e in _pending.values) {
       e.completer.complete(false);
     }
@@ -819,7 +956,7 @@ Uint8List bigToFixedBytes(BigInt v, int length) {
   if (hex.length.isOdd) hex = '0$hex';
   final raw = Uint8List.fromList([
     for (var i = 0; i < hex.length; i += 2)
-      int.parse(hex.substring(i, i + 2), radix: 16)
+      int.parse(hex.substring(i, i + 2), radix: 16),
   ]);
   if (raw.length > length) {
     return Uint8List.fromList(raw.sublist(raw.length - length));

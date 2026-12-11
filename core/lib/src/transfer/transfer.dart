@@ -97,6 +97,10 @@ class TransferManager extends pbg.TransferServiceBase {
   /// fileId → 拉取任务取消标记。
   final _cancelled = <String>{};
 
+  /// 已随解绑清除的文件。不同于单次 cancel，此标记不能被传输 finally
+  /// 移除；它阻止在途校验/收尾在解绑后重新创建附件或消息状态。
+  final _purgedFileIds = <String>{};
+
   /// fileId → 正在进行的拉取任务(去重)。
   final _receiving = <String, Future<void>>{};
 
@@ -111,6 +115,8 @@ class TransferManager extends pbg.TransferServiceBase {
   final _ackNotifiers = <String, Completer<void>>{};
 
   StreamSubscription<EngineEvent>? _eventSub;
+  Timer? _recoveryTimer;
+  bool _disposed = false;
 
   void start() {
     Directory(inboxDir).createSync(recursive: true);
@@ -128,15 +134,71 @@ class TransferManager extends pbg.TransferServiceBase {
         final cur = _lastAck[e.fileId] ?? 0;
         if (e.ackedOffset > cur) _lastAck[e.fileId] = e.ackedOffset;
         _ackNotifiers.remove(e.fileId)?.complete();
-      }    });
+      } else if (e is PeerStatusChanged && e.online && autoAcceptFiles) {
+        // 重启后若发送者当时离线,启动扫描会跳过;上线时补一次续传。
+        unawaited(
+          Future<void>.delayed(
+            const Duration(seconds: 1),
+            () => _recoverPeerReceives(e.peerId),
+          ),
+        );
+      }
+    });
+    // 进程被杀/崩溃后残留的 transferring 不会再有实时事件:
+    // 等发现/会话就绪后按 .part 续传,避免永久卡在"传输中"。
+    _recoveryTimer?.cancel();
+    _recoveryTimer = Timer(
+      const Duration(seconds: 8),
+      _recoverInterruptedReceives,
+    );
+  }
+
+  void _recoverPeerReceives(String peerId) {
+    if (_disposed || !autoAcceptFiles) return;
+    final seen = <String>{};
+    for (final state in const [
+      Message.fileStateTransferring,
+      Message.fileStatePending,
+    ]) {
+      for (final msg in store.messagesWithFileState(state)) {
+        if (msg.senderId != peerId || !seen.add(msg.msgId)) continue;
+        unawaited(receiveFile(peerId, msg));
+      }
+    }
+  }
+
+  void _recoverInterruptedReceives() {
+    if (_disposed || !autoAcceptFiles) return;
+    final seen = <String>{};
+    for (final state in const [
+      Message.fileStateTransferring,
+      Message.fileStatePending,
+    ]) {
+      for (final msg in store.messagesWithFileState(state)) {
+        if (msg.senderId == identity.deviceId) continue;
+        if (!seen.add(msg.msgId)) continue;
+        final isGroup = msg.convId.startsWith('g:');
+        // 群文件可从其他成员多源拉取,发送者本身不必仍是已配对 peer。
+        if (!isGroup && store.getPeer(msg.senderId) == null) continue;
+        if (!isGroup && !sync.isOnline(msg.senderId)) {
+          // 对方离线:保留待传输,等上线事件再触发(不强行拉)。
+          continue;
+        }
+        unawaited(receiveFile(msg.senderId, msg));
+      }
+    }
   }
 
   // ------------------------------------------------------------ 发送侧
 
   /// 发送群文件:元数据扇出给全体成员,各成员向本机拉取文件本体。
   /// [kind] 缺省按扩展名识别;语音消息传 [Message.kindVoice] + [durationMs]。
-  Future<Message> sendGroupFileTo(String groupId, String filePath,
-      {int? kind, int durationMs = 0}) async {
+  Future<Message> sendGroupFileTo(
+    String groupId,
+    String filePath, {
+    int? kind,
+    int durationMs = 0,
+  }) async {
     final file = File(filePath);
     if (!await file.exists()) {
       throw ArgumentError('file not found: $filePath');
@@ -164,23 +226,29 @@ class TransferManager extends pbg.TransferServiceBase {
     final msg = await sync.commitGroupFileMessage(groupId, chatMsg);
     // 本端直接标记完成(源文件在本机)。
     store.updateFileState(msgId, Message.fileStateDone, filePath: filePath);
-    _emit(TransferProgress(
-      fileId: fileId,
-      msgId: msgId,
-      peerId: groupId,
-      fileName: chatMsg.fileName,
-      totalBytes: size,
-      doneBytes: size,
-      direction: TransferProgress.directionSend,
-      state: TransferProgress.stateDone,
-    ));
+    _emit(
+      TransferProgress(
+        fileId: fileId,
+        msgId: msgId,
+        peerId: groupId,
+        fileName: chatMsg.fileName,
+        totalBytes: size,
+        doneBytes: size,
+        direction: TransferProgress.directionSend,
+        state: TransferProgress.stateDone,
+      ),
+    );
     return msg;
   }
 
   /// 发送文件:提交文件消息(同步到对端),之后等对端来拉取。
   /// [kind] 缺省按扩展名识别:图片/视频/普通文件;语音传 [Message.kindVoice]。
-  Future<Message> sendFileTo(String peerId, String filePath,
-      {int? kind, int durationMs = 0}) async {
+  Future<Message> sendFileTo(
+    String peerId,
+    String filePath, {
+    int? kind,
+    int durationMs = 0,
+  }) async {
     final file = File(filePath);
     if (!await file.exists()) {
       throw ArgumentError('file not found: $filePath');
@@ -207,16 +275,18 @@ class TransferManager extends pbg.TransferServiceBase {
     final msg = await sync.commitFileMessage(peerId, chatMsg);
     // 本端消息直接标记完成(源文件在本机)。
     store.updateFileState(msgId, Message.fileStateDone, filePath: filePath);
-    _emit(TransferProgress(
-      fileId: fileId,
-      msgId: msgId,
-      peerId: peerId,
-      fileName: chatMsg.fileName,
-      totalBytes: size,
-      doneBytes: size,
-      direction: TransferProgress.directionSend,
-      state: TransferProgress.stateDone,
-    ));
+    _emit(
+      TransferProgress(
+        fileId: fileId,
+        msgId: msgId,
+        peerId: peerId,
+        fileName: chatMsg.fileName,
+        totalBytes: size,
+        doneBytes: size,
+        direction: TransferProgress.directionSend,
+        state: TransferProgress.stateDone,
+      ),
+    );
     return msg;
   }
 
@@ -265,14 +335,51 @@ class TransferManager extends pbg.TransferServiceBase {
     final path = '$inboxDir/$sub/$safeName';
     // 子目录可能首次出现,确保存在(rename 目标父目录缺失会抛错)。
     await File(path).parent.create(recursive: true);
-    return _dedupePath(path);
+    // 去重必须放到落盘瞬间(_finishReceive)做:并发同名文件在拉取开始
+    // 时都查不到目标,会拿到同一个路径,后完成者覆盖先完成者(静默丢文件)。
+    return path;
+  }
+
+  /// 落盘串行化:同一 isolate 内的接收完成(改名前查重 + 改名/加密)
+  /// 必须原子,否则并发同名文件仍会互相覆盖。
+  Future<void> _finishLock = Future.value();
+
+  Future<void> _serializedFinish(Future<void> Function() action) {
+    final completer = Completer<void>();
+    _finishLock = _finishLock.then((_) async {
+      try {
+        await action();
+        completer.complete();
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  /// 在锁内挑一个不存在的最终路径(含 vault 的 .llenc 变体)。
+  String _claimFinalPath(String basePath) {
+    final dot = basePath.lastIndexOf('.');
+    final slash = basePath.lastIndexOf(Platform.pathSeparator);
+    final hasExt = dot > slash;
+    final stem = hasExt ? basePath.substring(0, dot) : basePath;
+    final ext = hasExt ? basePath.substring(dot) : '';
+    bool taken(String p) =>
+        File(p).existsSync() ||
+        (vault != null && File('$p${FileVault.encExt}').existsSync());
+    for (var i = 0; i < 999; i++) {
+      final candidate = i == 0 ? basePath : '$stem ($i)$ext';
+      if (!taken(candidate)) return candidate;
+    }
+    return '$stem-${DateTime.now().millisecondsSinceEpoch}$ext';
   }
 
   /// 拉取对端文件(可重复调用,断点续传)。
   /// 群消息自动启用多源:发送者失败时改从其他在线成员拉取。
   Future<void> receiveFile(String peerId, Message msg) async {
+    if (_disposed) return;
     final fileId = msg.fileId;
-    if (fileId == null) return;
+    if (fileId == null || _purgedFileIds.contains(fileId)) return;
     // 已完成的消息不重复拉取:信封双路投递(活链路+邮箱轮询)会让
     // FileMessageArrived 触发多次,旧版会对已完成的文件【整包重拉】
     // ——用户看到的就是"78MB 传了半小时"(第一遍早已完成)。
@@ -280,14 +387,15 @@ class TransferManager extends pbg.TransferServiceBase {
     final cur = store.getMessage(msg.msgId)?.fileState ?? msg.fileState;
     if (cur == Message.fileStateDone) return;
     if (msg.convId.startsWith('g:')) {
-      return _guardReceiving(fileId,
-          () => _receiveGroupFileMulti(msg.convId.substring(2), peerId, msg));
+      return _guardReceiving(
+        fileId,
+        () => _receiveGroupFileMulti(msg.convId.substring(2), peerId, msg),
+      );
     }
     return _guardReceiving(fileId, () => _doReceive(peerId, msg));
   }
 
-  Future<void> _guardReceiving(
-      String fileId, Future<void> Function() task) {
+  Future<void> _guardReceiving(String fileId, Future<void> Function() task) {
     final existing = _receiving[fileId];
     if (existing != null) return existing;
     final t = task().whenComplete(() {
@@ -300,7 +408,10 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 群文件多源拉取:发送者离线/无文件时,从已下载成功的其他在线成员拉。
   /// 服务侧无文件会快速失败或 30s 超时,逐源尝试有界。
   Future<void> _receiveGroupFileMulti(
-      String groupId, String sender, Message msg) async {
+    String groupId,
+    String sender,
+    Message msg,
+  ) async {
     final candidates = <String>[sender];
     for (final m in store.groupRecipients(groupId)) {
       if (m != sender && sync.isOnline(m)) candidates.add(m);
@@ -318,6 +429,7 @@ class TransferManager extends pbg.TransferServiceBase {
 
   Future<void> _doReceive(String peerId, Message msg) async {
     final fileId = msg.fileId!;
+    if (_purgedFileIds.contains(fileId)) return;
     final peer = store.getPeer(peerId);
     if (peer == null) return;
     final host = peer.lastHost;
@@ -348,13 +460,19 @@ class TransferManager extends pbg.TransferServiceBase {
       final attempt = _nextAttempt(fileId);
       final stream = client
           .fetchFile(
-        pb.FetchRequest(fileId: fileId, offset: Int64(offset), attempt: attempt),
-        options: CallOptions(
-          metadata: Auth.metadata(identity.deviceId, peer.token),
-        ),
-      )
-          .timeout(const Duration(seconds: 30),
-              onTimeout: (sink) => sink.addError(TimeoutException('stalled')));
+            pb.FetchRequest(
+              fileId: fileId,
+              offset: Int64(offset),
+              attempt: attempt,
+            ),
+            options: CallOptions(
+              metadata: Auth.metadata(identity.deviceId, peer.token),
+            ),
+          )
+          .timeout(
+            const Duration(seconds: 30),
+            onTimeout: (sink) => sink.addError(TimeoutException('stalled')),
+          );
 
       sink = partFile.openWrite(mode: FileMode.append);
       var received = offset;
@@ -365,17 +483,19 @@ class TransferManager extends pbg.TransferServiceBase {
         if (chunk.hasData()) {
           sink.add(chunk.data);
           received += chunk.data.length;
-          _emit(TransferProgress(
-            fileId: fileId,
-            msgId: msg.msgId,
-            peerId: peerId,
-            fileName: msg.fileName ?? fileId,
-            totalBytes: msg.fileSize ?? 0,
-            doneBytes: received,
-            direction: TransferProgress.directionReceive,
-            state: TransferProgress.stateRunning,
-            via: 'grpc',
-          ));
+          _emit(
+            TransferProgress(
+              fileId: fileId,
+              msgId: msg.msgId,
+              peerId: peerId,
+              fileName: msg.fileName ?? fileId,
+              totalBytes: msg.fileSize ?? 0,
+              doneBytes: received,
+              direction: TransferProgress.directionReceive,
+              state: TransferProgress.stateRunning,
+              via: 'grpc',
+            ),
+          );
         }
       }
       await sink.flush();
@@ -396,16 +516,18 @@ class TransferManager extends pbg.TransferServiceBase {
     } on _TransferCancelled {
       await sink?.close();
       store.updateFileState(msg.msgId, Message.fileStatePending);
-      _emit(TransferProgress(
-        fileId: fileId,
-        msgId: msg.msgId,
-        peerId: peerId,
-        fileName: msg.fileName ?? fileId,
-        totalBytes: msg.fileSize ?? 0,
-        doneBytes: offset,
-        direction: TransferProgress.directionReceive,
-        state: TransferProgress.stateCancelled,
-      ));
+      _emit(
+        TransferProgress(
+          fileId: fileId,
+          msgId: msg.msgId,
+          peerId: peerId,
+          fileName: msg.fileName ?? fileId,
+          totalBytes: msg.fileSize ?? 0,
+          doneBytes: offset,
+          direction: TransferProgress.directionReceive,
+          state: TransferProgress.stateCancelled,
+        ),
+      );
     } on TimeoutException catch (e) {
       await sink?.close();
       // gRPC 路径停滞:自动回退信封式(见下)。
@@ -427,7 +549,10 @@ class TransferManager extends pbg.TransferServiceBase {
 
   /// gRPC 拉取失败后的信封式回退(活链路存在才有意义)。
   Future<void> _fallbackToEnvelope(
-      String peerId, Message msg, Object cause) async {
+    String peerId,
+    Message msg,
+    Object cause,
+  ) async {
     if (!sync.isOnline(peerId)) {
       _fail(msg, peerId, 'gRPC 不可达($cause),且无活链路可回退');
       return;
@@ -466,6 +591,7 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 经任意已建立的信封链路(WebRTC 等)拉取文件。断点续传同 gRPC 路径。
   Future<void> _doReceiveViaEnvelope(String peerId, Message msg) async {
     final fileId = msg.fileId!;
+    if (_purgedFileIds.contains(fileId)) return;
     final partPath = '$inboxDir/${_sanitize(fileId)}.part';
     final finalPath = await _finalPathFor(msg);
     final partFile = File(partPath);
@@ -480,17 +606,24 @@ class TransferManager extends pbg.TransferServiceBase {
     try {
       sink = partFile.openWrite(mode: FileMode.append);
       // 发送拉取请求(attempt 让发送侧终止旧循环,接收侧丢弃旧帧)。
-      sync.sendEnvelope(peerId, pb.Envelope(
-        id: const Uuid().v4(),
-        fileFetch: pb.FileFetchRequest(
-            fileId: fileId, offset: Int64(offset), attempt: myAttempt),
-      ));
+      sync.sendEnvelope(
+        peerId,
+        pb.Envelope(
+          id: const Uuid().v4(),
+          fileFetch: pb.FileFetchRequest(
+            fileId: fileId,
+            offset: Int64(offset),
+            attempt: myAttempt,
+          ),
+        ),
+      );
 
       var received = offset;
       var gotLast = false;
       // 30 秒无数据视为停滞失败(.part 保留,可重试续传)。
       await for (final frame in dataStream.stream.timeout(
-          const Duration(seconds: 30))) {
+        const Duration(seconds: 30),
+      )) {
         if (_cancelled.contains(fileId)) throw _TransferCancelled();
         // 旧 attempt 的迟到帧直接丢弃(重试竞态下交错必偏移错乱)。
         if (frame.attempt != 0 && frame.attempt != myAttempt) continue;
@@ -501,24 +634,30 @@ class TransferManager extends pbg.TransferServiceBase {
         received += frame.data.length;
         if (frame.last) gotLast = true;
         // 数据帧回执(窗口背压):回报已落盘偏移。
-        sync.sendEnvelope(peerId, pb.Envelope(
-          id: const Uuid().v4(),
-          fileDataAck: pb.FileDataAck(
+        sync.sendEnvelope(
+          peerId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            fileDataAck: pb.FileDataAck(
               fileId: fileId,
               ackedOffset: Int64(received),
-              attempt: myAttempt),
-        ));
-        _emit(TransferProgress(
-          fileId: fileId,
-          msgId: msg.msgId,
-          peerId: peerId,
-          fileName: msg.fileName ?? fileId,
-          totalBytes: msg.fileSize ?? 0,
-          doneBytes: received,
-          direction: TransferProgress.directionReceive,
-          state: TransferProgress.stateRunning,
-          via: 'envelope',
-        ));
+              attempt: myAttempt,
+            ),
+          ),
+        );
+        _emit(
+          TransferProgress(
+            fileId: fileId,
+            msgId: msg.msgId,
+            peerId: peerId,
+            fileName: msg.fileName ?? fileId,
+            totalBytes: msg.fileSize ?? 0,
+            doneBytes: received,
+            direction: TransferProgress.directionReceive,
+            state: TransferProgress.stateRunning,
+            via: 'envelope',
+          ),
+        );
         if (frame.last) break;
       }
       if (!gotLast) throw StateError('传输中断,未收到结束帧');
@@ -581,8 +720,10 @@ class TransferManager extends pbg.TransferServiceBase {
           final notifier = Completer<void>();
           _ackNotifiers[req.fileId] = notifier;
           var timedOut = false;
-          await notifier.future.timeout(const Duration(seconds: 30),
-              onTimeout: () => timedOut = true);
+          await notifier.future.timeout(
+            const Duration(seconds: 30),
+            onTimeout: () => timedOut = true,
+          );
           if (timedOut) return; // 对端停滞:中止(.part 保留,可续传)
         }
         if ((_serveGen[req.fileId] ?? gen) != gen) return; // 已被新请求取代
@@ -591,29 +732,36 @@ class TransferManager extends pbg.TransferServiceBase {
             ? total
             : offset + envelopeChunkSize;
         final chunk = await raf.read(end - offset);
-        sync.sendEnvelope(req.peerId, pb.Envelope(
-          id: const Uuid().v4(),
-          fileData: pb.FileData(
-            fileId: req.fileId,
-            offset: Int64(offset),
-            data: chunk,
-            last: end >= total,
-            attempt: req.attempt,
+        sync.sendEnvelope(
+          req.peerId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            fileData: pb.FileData(
+              fileId: req.fileId,
+              offset: Int64(offset),
+              data: chunk,
+              last: end >= total,
+              attempt: req.attempt,
+            ),
           ),
-        ));
+        );
         offset = end;
       }
       // 零字节文件:补发空 last 帧收尾。
       if (offset == req.offset) {
-        sync.sendEnvelope(req.peerId, pb.Envelope(
-          id: const Uuid().v4(),
-          fileData: pb.FileData(
+        sync.sendEnvelope(
+          req.peerId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            fileData: pb.FileData(
               fileId: req.fileId,
               offset: Int64(offset),
               data: const [],
               last: true,
-              attempt: req.attempt),
-        ));
+              attempt: req.attempt,
+            ),
+          ),
+        );
       }
     } finally {
       if ((_serveGen[req.fileId] ?? gen) == gen) {
@@ -629,15 +777,92 @@ class TransferManager extends pbg.TransferServiceBase {
     _cancelled.add(fileId);
   }
 
+  /// 解除配对后的本地附件清理。只删除引擎收件箱和应用自有的
+  /// voice/outgoing 录音，绝不把用户从系统文件选择器选入的发送源文件删掉。
+  void purgeLocalMessageFiles(Iterable<Message> messages) {
+    final dataDir = Directory(inboxDir).parent;
+    final ownedRoots = [
+      Directory(inboxDir).absolute.uri.normalizePath().path,
+      Directory(
+        '${dataDir.path}/voice/outgoing',
+      ).absolute.uri.normalizePath().path,
+    ];
+    void deleteIfPresent(String path) {
+      final file = File(path);
+      try {
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {
+        // Windows 上读句柄/杀毒扫描可能短暂占用文件；信任与会话已经删除，
+        // 附件必须在句柄释放后继续清理，不能因一次 EBUSY 永久残留。
+        unawaited(_deleteWithRetry(file));
+      }
+    }
+
+    for (final msg in messages) {
+      final fileId = msg.fileId;
+      if (fileId != null) {
+        _purgedFileIds.add(fileId);
+        _cancelled.add(fileId);
+        _sendSources.remove(fileId);
+        deleteIfPresent('$inboxDir/${_sanitize(fileId)}.part');
+      }
+      final stored = msg.filePath;
+      if (stored == null || stored.isEmpty) continue;
+      final candidate = File(stored).absolute.uri.normalizePath().path;
+      if (!ownedRoots.any(candidate.startsWith)) continue;
+      // Uri.path 仅用于安全比较；它会 percent-encode 中文并在 Windows
+      // 前加 '/'，不能再拿去构造 File，否则 exists=false、文件被静默留下。
+      deleteIfPresent(stored);
+      if (stored.endsWith(FileVault.encExt)) {
+        deleteIfPresent(
+          stored.substring(0, stored.length - FileVault.encExt.length),
+        );
+      }
+    }
+    if (vault != null) unawaited(vault!.clearCache());
+  }
+
+  Future<void> _deleteWithRetry(File file) async {
+    for (var attempt = 0; attempt < 30; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      try {
+        if (!await file.exists()) return;
+        await file.delete();
+        return;
+      } catch (_) {
+        // 下一次重试；最后一次失败也不能抛出未处理异步异常。
+      }
+    }
+  }
+
   /// 按扩展名识别消息类型。
   static int _kindForPath(String path) {
     final dot = path.lastIndexOf('.');
     if (dot < 0) return Message.kindFile;
     final ext = path.substring(dot + 1).toLowerCase();
     const images = {
-      'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif', 'avif'
+      'jpg',
+      'jpeg',
+      'png',
+      'gif',
+      'webp',
+      'bmp',
+      'heic',
+      'heif',
+      'avif',
     };
-    const videos = {'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v', '3gp', 'flv', 'wmv', 'ts'};
+    const videos = {
+      'mp4',
+      'mov',
+      'mkv',
+      'webm',
+      'avi',
+      'm4v',
+      '3gp',
+      'flv',
+      'wmv',
+      'ts',
+    };
     if (images.contains(ext)) return Message.kindImage;
     if (videos.contains(ext)) return Message.kindVideo;
     return Message.kindFile;
@@ -645,44 +870,75 @@ class TransferManager extends pbg.TransferServiceBase {
 
   void _fail(Message msg, String peerId, String error, {int doneBytes = 0}) {
     store.updateFileState(msg.msgId, Message.fileStateFailed);
-    _emit(TransferProgress(
-      fileId: msg.fileId ?? '',
-      msgId: msg.msgId,
-      peerId: peerId,
-      fileName: msg.fileName ?? '',
-      totalBytes: msg.fileSize ?? 0,
-      // 回报当前已收字节(旧版恒 0,进度条会瞬间跳回起点)。
-      doneBytes: doneBytes,
-      direction: TransferProgress.directionReceive,
-      state: TransferProgress.stateFailed,
-      error: error,
-    ));
+    _emit(
+      TransferProgress(
+        fileId: msg.fileId ?? '',
+        msgId: msg.msgId,
+        peerId: peerId,
+        fileName: msg.fileName ?? '',
+        totalBytes: msg.fileSize ?? 0,
+        // 回报当前已收字节(旧版恒 0,进度条会瞬间跳回起点)。
+        doneBytes: doneBytes,
+        direction: TransferProgress.directionReceive,
+        state: TransferProgress.stateFailed,
+        error: error,
+      ),
+    );
   }
 
   /// 接收完成:有 vault 时加密落盘(.llenc,明文 .part 删除),
   /// 否则直接改名到最终路径。filePath 记录实际存放路径。
   Future<void> _finishReceive(
-      File partFile, String finalPath, Message msg, String peerId, int received) async {
-    String storedPath;
-    if (vault != null) {
-      storedPath = await vault!.encryptFile(partFile.path,
-          outPath: '$finalPath${FileVault.encExt}');
-    } else {
-      await partFile.rename(finalPath);
-      storedPath = finalPath;
-    }
-    store.updateFileState(msg.msgId, Message.fileStateDone,
-        filePath: storedPath);
-    _emit(TransferProgress(
-      fileId: msg.fileId ?? '',
-      msgId: msg.msgId,
-      peerId: peerId,
-      fileName: msg.fileName ?? '',
-      totalBytes: msg.fileSize ?? received,
-      doneBytes: received,
-      direction: TransferProgress.directionReceive,
-      state: TransferProgress.stateDone,
-    ));
+    File partFile,
+    String finalPath,
+    Message msg,
+    String peerId,
+    int received,
+  ) {
+    return _serializedFinish(() async {
+      final fileId = msg.fileId;
+      if (fileId != null &&
+          (_purgedFileIds.contains(fileId) || _cancelled.contains(fileId))) {
+        if (_purgedFileIds.contains(fileId) && await partFile.exists()) {
+          await partFile.delete();
+        }
+        return;
+      }
+      // 落盘瞬间才定最终名:并发同名文件不会互相覆盖。
+      final claimed = _claimFinalPath(finalPath);
+      String storedPath;
+      if (vault != null) {
+        storedPath = await vault!.encryptFile(
+          partFile.path,
+          outPath: '$claimed${FileVault.encExt}',
+        );
+      } else {
+        await partFile.rename(claimed);
+        storedPath = claimed;
+      }
+      if (fileId != null && _purgedFileIds.contains(fileId)) {
+        final stored = File(storedPath);
+        if (await stored.exists()) await stored.delete();
+        return;
+      }
+      store.updateFileState(
+        msg.msgId,
+        Message.fileStateDone,
+        filePath: storedPath,
+      );
+      _emit(
+        TransferProgress(
+          fileId: msg.fileId ?? '',
+          msgId: msg.msgId,
+          peerId: peerId,
+          fileName: msg.fileName ?? '',
+          totalBytes: msg.fileSize ?? received,
+          doneBytes: received,
+          direction: TransferProgress.directionReceive,
+          state: TransferProgress.stateDone,
+        ),
+      );
+    });
   }
 
   /// 供源侧:密文文件 → 解密缓存明文(给 FetchFile/信封数据面读)。
@@ -699,7 +955,9 @@ class TransferManager extends pbg.TransferServiceBase {
 
   @override
   Stream<pb.FileChunk> fetchFile(
-      ServiceCall call, pb.FetchRequest request) async* {
+    ServiceCall call,
+    pb.FetchRequest request,
+  ) async* {
     Auth.verify(call, store); // 仅可信设备可拉取
     final fileId = request.fileId;
     final path = _sendSources[fileId] ?? _findSentFile(fileId);
@@ -718,8 +976,9 @@ class TransferManager extends pbg.TransferServiceBase {
     await for (final data in reader) {
       var index = 0;
       while (index < data.length) {
-        final end =
-            (index + chunkSize > data.length) ? data.length : index + chunkSize;
+        final end = (index + chunkSize > data.length)
+            ? data.length
+            : index + chunkSize;
         yield pb.FileChunk(data: data.sublist(index, end));
         index = end;
       }
@@ -729,8 +988,7 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 重启后 _sendSources 丢失:从消息表反查本端或"我的设备"发出的文件路径。
   String? _findSentFile(String fileId) {
     // 自己发的。
-    final mine = store.findMessageByFileId(fileId,
-        senderId: identity.deviceId);
+    final mine = store.findMessageByFileId(fileId, senderId: identity.deviceId);
     if (mine?.filePath != null) return mine!.filePath;
     // 我的设备发送的(文件本体在对端,可按通道中转拉取)。
     for (final self in store.selfPeers()) {
@@ -747,7 +1005,9 @@ class TransferManager extends pbg.TransferServiceBase {
 
   @override
   Future<pb.FileResult> sendFile(
-      ServiceCall call, Stream<pb.FileChunk> request) async {
+    ServiceCall call,
+    Stream<pb.FileChunk> request,
+  ) async {
     // 推送式传输保留:当前架构统一走拉取式,此方法返回未实现。
     throw GrpcError.unimplemented('push transfer not used; pull via FetchFile');
   }
@@ -765,24 +1025,11 @@ class TransferManager extends pbg.TransferServiceBase {
     return acc.events.single.toString();
   }
 
-  /// 同名文件自动加 (1)(2) 后缀。vault 模式下最终落盘是 path.llenc,
-  /// 因此对"明文路径与密文路径"都要查重,避免同名文件静默互相覆盖。
-  Future<String> _dedupePath(String path) async {
-    Future<bool> exists(String p) async =>
-        await File(p).exists() || await File('$p${FileVault.encExt}').exists();
-    if (!await exists(path)) return path;
-    final dot = path.lastIndexOf('.');
-    final stem = dot > 0 ? path.substring(0, dot) : path;
-    final ext = dot > 0 ? path.substring(dot) : '';
-    for (var i = 1;; i++) {
-      final candidate = '$stem ($i)$ext';
-      if (!await exists(candidate)) return candidate;
-    }
-  }
-
   void _emit(TransferProgress p) => _progress.add(p);
 
   Future<void> dispose() async {
+    _disposed = true;
+    _recoveryTimer?.cancel();
     await _eventSub?.cancel();
     await _progress.close();
   }

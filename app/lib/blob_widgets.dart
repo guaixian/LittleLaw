@@ -3,14 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'smart_qr.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 引导包展示组件:
 ///  - 【单码模式】数据 ≤ 单张二维码容量时默认:一张完整大码(自适应放大);
@@ -91,61 +93,66 @@ class _BlobDisplayState extends State<BlobDisplay> {
   @override
   Widget build(BuildContext context) {
     final multi = _frames.length > 1;
+    final p = GlassPalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(widget.title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 10),
+        Text(widget.title, style: GlassText.headline(p)),
+        const SizedBox(height: GlassSpace.md),
         // 主操作按钮置顶。
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: GlassSpace.sm,
+          runSpacing: GlassSpace.sm,
           children: [
-            FilledButton.icon(
+            GlassButton(
+              label: '复制引导包',
+              icon: Icons.copy_all_outlined,
+              height: 40,
               onPressed: _copy,
-              icon: const Icon(Icons.copy_all_outlined, size: 18),
-              label: const Text('复制引导包'),
             ),
-            OutlinedButton.icon(
+            GlassButton(
+              label: Platform.isAndroid || Platform.isIOS ? '分享' : '导出文件',
+              icon: Platform.isAndroid || Platform.isIOS
+                  ? Icons.ios_share_outlined
+                  : Icons.save_outlined,
+              kind: GlassButtonKind.secondary,
+              height: 40,
               onPressed: _exportFile,
-              icon: Icon(
-                  Platform.isAndroid || Platform.isIOS
-                      ? Icons.ios_share_outlined
-                      : Icons.save_outlined,
-                  size: 18),
-              label: Text(Platform.isAndroid || Platform.isIOS ? '分享' : '导出文件'),
             ),
             if (multi && _fitsSingle)
-              OutlinedButton.icon(
-                onPressed: () =>
-                    setState(() => _singleMode = !_singleMode),
-                icon: Icon(_singleMode
+              GlassButton(
+                label: _singleMode ? '切分片码' : '切单码',
+                icon: _singleMode
                     ? Icons.grid_view_outlined
-                    : Icons.crop_square_outlined, size: 18),
-                label: Text(_singleMode ? '切分片码' : '切单码'),
+                    : Icons.crop_square_outlined,
+                kind: GlassButtonKind.secondary,
+                height: 40,
+                onPressed: () => setState(() => _singleMode = !_singleMode),
               ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: GlassSpace.md),
         Center(
           child: _singleMode ? _singleQr(context) : _chunkedQr(context, multi),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: GlassSpace.sm),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
-          title: const Text('原始引导包文本', style: TextStyle(fontSize: 13)),
+          title: Text('原始引导包文本',
+              style: GlassText.caption(p).copyWith(color: p.textSecondary)),
           children: [
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(GlassSpace.sm),
               decoration: BoxDecoration(
-                border: Border.all(color: Colors.grey.shade400),
-                borderRadius: BorderRadius.circular(8),
+                color: p.fieldFill,
+                border: Border.all(color: p.separator),
+                borderRadius: BorderRadius.circular(GlassRadius.field),
               ),
               child: SelectableText(
                 widget.blob,
                 maxLines: 6,
-                style: const TextStyle(fontSize: 10, fontFamily: 'monospace'),
+                style: GlassText.mono(p, size: 10),
               ),
             ),
           ],
@@ -159,13 +166,21 @@ class _BlobDisplayState extends State<BlobDisplay> {
     return LayoutBuilder(
       builder: (ctx, constraints) {
         final size = constraints.maxWidth.clamp(280.0, 480.0);
-        return SmartQrView(data: widget.blob, size: size);
+        return Container(
+          padding: const EdgeInsets.all(GlassSpace.md),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(GlassRadius.card),
+          ),
+          child: SmartQrView(data: widget.blob, size: size),
+        );
       },
     );
   }
 
   /// 分片轮播小码。
   Widget _chunkedQr(BuildContext context, bool multi) {
+    final p = GlassPalette.of(context);
     return Column(
       children: [
         if (multi)
@@ -175,7 +190,8 @@ class _BlobDisplayState extends State<BlobDisplay> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text('分片码 ${_index + 1}/${_frames.length}',
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
+                    style: GlassText.body(p)
+                        .copyWith(fontWeight: FontWeight.w600)),
                 const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() => _autoPlay = !_autoPlay),
@@ -184,7 +200,7 @@ class _BlobDisplayState extends State<BlobDisplay> {
                         ? Icons.pause_circle_outline
                         : Icons.play_circle_outline,
                     size: 20,
-                    color: Theme.of(context).colorScheme.primary,
+                    color: p.accent,
                   ),
                 ),
               ],
@@ -192,17 +208,24 @@ class _BlobDisplayState extends State<BlobDisplay> {
           ),
         GestureDetector(
           onTap: () => setState(() => _autoPlay = !_autoPlay),
-          child: SmartQrView(
-            key: ValueKey(_index),
-            data: _frames[_index],
-            size: 260,
+          child: Container(
+            padding: const EdgeInsets.all(GlassSpace.sm),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(GlassRadius.card),
+            ),
+            child: SmartQrView(
+              key: ValueKey(_index),
+              data: _frames[_index],
+              size: 260,
+            ),
           ),
         ),
         if (multi)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text('对方逐张扫描即可,无需按顺序',
-                style: TextStyle(fontSize: 11, color: Colors.grey.shade500)),
+                style: GlassText.caption2(p)),
           ),
       ],
     );
@@ -225,33 +248,41 @@ class _BlobScanPageState extends State<BlobScanPage> {
   Widget build(BuildContext context) {
     final total = _reassembler.total;
     final received = _reassembler.received;
-    return Scaffold(
-      appBar: AppBar(title: const Text('扫描引导包')),
+    return GlassScaffold(
+      title: '扫描引导包',
       body: Stack(
         children: [
-          MobileScanner(
-            onDetect: (capture) {
-              if (_done) return;
-              for (final code in capture.barcodes) {
-                final raw = code.rawValue;
-                if (raw == null) continue;
-                if (QrChunker.isChunk(raw)) {
-                  if (_reassembler.add(raw)) {
-                    if (mounted) setState(() {});
+          Positioned.fill(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(GlassRadius.card),
+              child: MobileScanner(
+                onDetect: (capture) {
+                  if (_done) return;
+                  for (final code in capture.barcodes) {
+                    final raw = code.rawValue;
+                    if (raw == null) continue;
+                    if (QrChunker.isChunk(raw)) {
+                      if (_reassembler.add(raw)) {
+                        if (mounted) setState(() {});
+                      }
+                      if (_reassembler.complete) {
+                        _done = true;
+                        // 相机异步停止窗口:pop 前检查 mounted。
+                        if (mounted) {
+                          Navigator.of(context).pop(_reassembler.payload);
+                        }
+                        return;
+                      }
+                    } else if (raw.startsWith('LLB') ||
+                        raw.startsWith('LLT')) {
+                      _done = true;
+                      if (mounted) Navigator.of(context).pop(raw);
+                      return;
+                    }
                   }
-                  if (_reassembler.complete) {
-                    _done = true;
-                    // 相机异步停止窗口:pop 前检查 mounted。
-                    if (mounted) Navigator.of(context).pop(_reassembler.payload);
-                    return;
-                  }
-                } else if (raw.startsWith('LLB') || raw.startsWith('LLT')) {
-                  _done = true;
-                  if (mounted) Navigator.of(context).pop(raw);
-                  return;
-                }
-              }
-            },
+                },
+              ),
+            ),
           ),
           if (total > 0)
             Positioned(
@@ -261,17 +292,16 @@ class _BlobScanPageState extends State<BlobScanPage> {
               child: SafeArea(
                 minimum: const EdgeInsets.only(bottom: 24),
                 child: Center(
-                  child: Container(
+                  child: GlassContainer(
+                    radius: GlassRadius.pill,
+                    blur: true,
                     padding: const EdgeInsets.symmetric(
                         horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
                     child: Text(
                       '分片码进度 $received/$total,继续扫描',
-                      style:
-                          const TextStyle(color: Colors.white, fontSize: 13),
+                      style: TextStyle(
+                          color: GlassPalette.of(context).textPrimary,
+                          fontSize: 13),
                     ),
                   ),
                 ),

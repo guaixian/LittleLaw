@@ -1,11 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'avatar.dart';
 import 'i18n.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 群资料页:成员列表、拉人、踢人、改群名、退群、解散。
 class GroupInfoPage extends StatefulWidget {
@@ -152,126 +154,125 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
     final group = engine.groupById(widget.groupId);
     if (group == null) {
       // 群已解散/被移出。
-      return Scaffold(
-        appBar: AppBar(title: const Text('群聊')),
-        body: const Center(child: Text('该群已不存在')),
+      return GlassScaffold(
+        title: L10n.t('group.info'),
+        body: const EmptyState(
+          icon: Icons.groups_outlined,
+          title: '该群已不存在',
+        ),
       );
     }
-    final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(title: Text(L10n.t('group.info'))),
+    final p = GlassPalette.of(context);
+    final avatar = Avatars.imageOf(engine, groupId: widget.groupId);
+    return GlassScaffold(
+      title: L10n.t('group.info'),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.zero,
         children: [
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Row(
-                children: [
-                  // 群头像:点击更换(扇出给全体成员)。原图本地保留,
-                  // 扇出走设置时生成的同步档(≤96KB)。
-                  GestureDetector(
-                    onTap: () async {
-                      final original = await Avatars.pickAndCropped(context);
-                      if (original == null) return;
-                      final syncBytes = await Avatars.encodeCapped(original);
-                      Avatars.invalidate();
-                      await engine.setGroupAvatar(widget.groupId, original,
-                          syncBytes: syncBytes);
-                      if (mounted) setState(() {});
-                    },
-                    child: Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: scheme.primaryContainer,
-                        image: Avatars.imageOf(engine, groupId: widget.groupId) !=
-                                null
-                            ? DecorationImage(
-                                image: Avatars.imageOf(
-                                    engine, groupId: widget.groupId)!,
-                                fit: BoxFit.cover)
-                            : null,
-                      ),
-                      child: Avatars.imageOf(engine, groupId: widget.groupId) ==
-                              null
-                          ? Icon(Icons.groups_outlined,
-                              size: 28, color: scheme.onPrimaryContainer)
+          // 群身份卡
+          GlassContainer(
+            margin: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.sm, GlassSpace.gutter, GlassSpace.xs),
+            padding: const EdgeInsets.all(GlassSpace.lg),
+            child: Row(
+              children: [
+                // 群头像:点击更换(扇出给全体成员)。原图本地保留,
+                // 扇出走设置时生成的同步档(≤96KB)。
+                GestureDetector(
+                  onTap: () async {
+                    final original = await Avatars.pickAndCropped(context);
+                    if (original == null) return;
+                    final syncBytes = await Avatars.encodeCapped(original);
+                    Avatars.invalidate();
+                    await engine.setGroupAvatar(widget.groupId, original,
+                        syncBytes: syncBytes);
+                    if (mounted) setState(() {});
+                  },
+                  child: Container(
+                    width: 58,
+                    height: 58,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: p.accentTint,
+                      image: avatar != null
+                          ? DecorationImage(image: avatar, fit: BoxFit.cover)
                           : null,
                     ),
+                    child: avatar == null
+                        ? Icon(Icons.groups_outlined, size: 26, color: p.accent)
+                        : null,
                   ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(group.name,
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w600)),
-                        Text('${group.memberIds.length} 名成员',
-                            style: TextStyle(
-                                fontSize: 12, color: Colors.grey.shade600)),
-                      ],
-                    ),
+                ),
+                const SizedBox(width: GlassSpace.lg),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(group.name, style: GlassText.title3(p)),
+                      const SizedBox(height: 2),
+                      Text('${group.memberIds.length} 名成员',
+                          style: GlassText.caption(p)),
+                    ],
                   ),
-                  IconButton(
-                    tooltip: L10n.t('group.rename'),
-                    icon: const Icon(Icons.edit_outlined),
-                    onPressed: _rename,
-                  ),
-                ],
-              ),
+                ),
+                GlassIconButton(
+                  tooltip: L10n.t('group.rename'),
+                  icon: Icons.edit_outlined,
+                  glass: true,
+                  onPressed: _rename,
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
+          SectionHeader(L10n.t('group.members'), trailing: GlassChip(
+            label: '添加',
+            icon: Icons.person_add_alt_1_outlined,
+            onTap: _addMembers,
+          )),
+          GlassGroup(
+            dividerIndent: 62,
             children: [
-              Expanded(
-                  child: Text(L10n.t('group.members'),
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w600, fontSize: 14))),
-              TextButton.icon(
-                onPressed: _addMembers,
-                icon: const Icon(Icons.person_add_alt_outlined, size: 18),
-                label: const Text('添加'),
-              ),
+              for (final id in group.memberIds) _memberTile(group, id, p),
             ],
           ),
-          for (final id in group.memberIds)
-            _memberTile(group, id, scheme),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: scheme.error,
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.xl, GlassSpace.gutter, 0),
+            child: Column(
+              children: [
+                GlassButton(
+                  label: L10n.t('group.leave'),
+                  icon: Icons.logout_rounded,
+                  kind: GlassButtonKind.secondary,
+                  expand: true,
+                  onPressed: () => _confirm('退出群聊', '退出后本机保留聊天记录,'
+                          '重新入群前无法收发该群消息。', () {
+                    engine.leaveGroup(widget.groupId);
+                    Navigator.of(context).pop();
+                  }),
+                ),
+                const SizedBox(height: GlassSpace.sm),
+                GlassButton(
+                  label: L10n.t('group.dissolve'),
+                  icon: Icons.delete_outline_rounded,
+                  kind: GlassButtonKind.danger,
+                  expand: true,
+                  onPressed: () => _confirm('解散群聊',
+                      '解散后全体成员的该群与群消息将被删除,且不可恢复。', () {
+                    engine.dissolveGroup(widget.groupId);
+                    Navigator.of(context).pop();
+                  }),
+                ),
+              ],
             ),
-            onPressed: () => _confirm('退出群聊', '退出后本机保留聊天记录,'
-                    '重新入群前无法收发该群消息。', () {
-              engine.leaveGroup(widget.groupId);
-              Navigator.of(context).pop();
-            }),
-            icon: const Icon(Icons.logout_outlined),
-            label: Text(L10n.t('group.leave')),
           ),
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: scheme.error,
-            ),
-            onPressed: () => _confirm('解散群聊',
-                '解散后全体成员的该群与群消息将被删除,且不可恢复。', () {
-              engine.dissolveGroup(widget.groupId);
-              Navigator.of(context).pop();
-            }),
-            icon: const Icon(Icons.delete_outline_outlined),
-            label: Text(L10n.t('group.dissolve')),
-          ),
+          const SizedBox(height: GlassSpace.xxl),
         ],
       ),
     );
   }
 
-  Widget _memberTile(Group group, String memberId, ColorScheme scheme) {
+  Widget _memberTile(Group group, String memberId, GlassPalette p) {
     final isMe = memberId == engine.identity.deviceId;
     final peer = isMe ? null : engine.peerById(memberId);
     final name = isMe
@@ -283,57 +284,54 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
             ? peer!.deviceModel
             : (peer?.platform ?? ''));
     final online = isMe || engine.isOnline(memberId);
-    return ListTile(
-      dense: true,
-      leading: CircleAvatar(
-        backgroundColor: scheme.secondaryContainer,
-        backgroundImage: isMe
-            ? Avatars.imageOf(engine)
-            : Avatars.imageOf(engine, peerId: memberId),
-        child: (isMe
-                    ? Avatars.imageOf(engine)
-                    : Avatars.imageOf(engine, peerId: memberId)) ==
-                null
-            ? Icon(
-                isMe
-                    ? Icons.person
-                    : (peer?.platform == 'android' ||
-                            peer?.platform == 'ios'
-                        ? Icons.smartphone
-                        : Icons.computer_outlined),
-                size: 20,
-                color: scheme.onSecondaryContainer,
-              )
-            : null,
-      ),
-      title: Text(name),
-      subtitle: Text(
-        subtitle,
-        style: const TextStyle(fontSize: 12),
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
+    final img = isMe
+        ? Avatars.imageOf(engine)
+        : Avatars.imageOf(engine, peerId: memberId);
+    return GlassRow(
+      leading: Stack(
+        clipBehavior: Clip.none,
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            margin: const EdgeInsets.only(right: 8),
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: online ? Colors.green : Colors.grey,
-            ),
+          CircleAvatar(
+            radius: 20,
+            backgroundColor: p.accentTint,
+            backgroundImage: img,
+            child: img == null
+                ? Icon(
+                    isMe
+                        ? Icons.person
+                        : (peer?.platform == 'android' ||
+                                peer?.platform == 'ios'
+                            ? Icons.smartphone
+                            : Icons.computer_outlined),
+                    size: 19,
+                    color: p.accent,
+                  )
+                : null,
           ),
-          if (!isMe)
-            IconButton(
+          if (online)
+            Positioned(
+              right: -1,
+              bottom: -1,
+              child: StatusDot(color: p.good, size: 10),
+            ),
+        ],
+      ),
+      title: name,
+      subtitle: subtitle,
+      trailing: isMe
+          ? null
+          : GlassIconButton(
               tooltip: L10n.t('group.removeMember'),
-              icon: const Icon(Icons.person_remove_outlined, size: 20),
+              icon: Icons.person_remove_outlined,
+              size: 38,
+              iconSize: 19,
+              color: p.critical,
               onPressed: () => _confirm('移出成员',
                   '将 $name 移出群聊?对方本地的群与消息会被删除。', () {
                 engine.removeGroupMembers(widget.groupId, [memberId]);
               }),
             ),
-        ],
-      ),
+      minHeight: 60,
     );
   }
 }

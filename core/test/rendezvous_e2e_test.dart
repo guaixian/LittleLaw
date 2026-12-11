@@ -4,9 +4,11 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
-Future<void> waitFor(bool Function() cond,
-    {Duration timeout = const Duration(seconds: 25),
-    String description = 'condition'}) async {
+Future<void> waitFor(
+  bool Function() cond, {
+  Duration timeout = const Duration(seconds: 25),
+  String description = 'condition',
+}) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     if (cond()) return;
@@ -23,19 +25,23 @@ void main() {
 
   setUpAll(() async {
     dbFile = File(
-        '${Directory.systemTemp.createTempSync('ll_rdb_').path}/rendezvous.db');
-    serverProc = await Process.start(
-      '../server/rendezvous.exe',
-      ['-addr', serverAddr, '-db', dbFile.path],
-      workingDirectory: '../server',
+      '${Directory.systemTemp.createTempSync('ll_rdb_').path}/rendezvous.db',
     );
+    serverProc = await Process.start('../server/rendezvous.exe', [
+      '-addr',
+      serverAddr,
+      '-db',
+      dbFile.path,
+    ], workingDirectory: '../server');
     // 等服务器就绪。
     final deadline = DateTime.now().add(const Duration(seconds: 10));
     var up = false;
     while (DateTime.now().isBefore(deadline) && !up) {
       try {
         final client = HttpClient();
-        final req = await client.getUrl(Uri.parse('http://$serverAddr/healthz'));
+        final req = await client.getUrl(
+          Uri.parse('http://$serverAddr/healthz'),
+        );
         final resp = await req.close();
         up = resp.statusCode == 200;
         client.close();
@@ -77,9 +83,18 @@ void main() {
     try {
       // ---------- 1. 双方 ECDSA 认证注册成功 ----------
       await waitFor(
-        () => (a.rendezvous?.connected ?? false) &&
+        () =>
+            (a.rendezvous?.connected ?? false) &&
             (b.rendezvous?.connected ?? false),
         description: '双方注册到服务器',
+      );
+      // 晚于 hello_ok 才挂接的 UI/WebRTC listener 也必须立刻得到当前值,
+      // 不能再等下一次重连事件。
+      expect(
+        await a.rendezvous!.connectionState.first.timeout(
+          const Duration(seconds: 1),
+        ),
+        isTrue,
       );
 
       // ---------- 2. OOB 配对(不经服务器,信任仍属设备间) ----------
@@ -114,13 +129,25 @@ void main() {
       final aOfflineSub = a.rendezvous!.peerOffline.listen((id) {
         if (id == b.identity.deviceId) aSeesOffline = id;
       });
-      await waitFor(() => aSeesOnline != null,
-          description: 'A 看到 B 在线(presence)');
+      await waitFor(
+        () => aSeesOnline != null,
+        description: 'A 看到 B 在线(presence)',
+      );
+      final replayedPresence = await a.rendezvous!.peerOnlineEx
+          .firstWhere((event) => event.id == b.identity.deviceId)
+          .timeout(const Duration(seconds: 1));
+      expect(
+        replayedPresence.id,
+        b.identity.deviceId,
+        reason: 'presence 快照之后的新 listener 不能丢事件',
+      );
 
       // ---------- 3. B 下线,A 经服务器邮箱发消息 ----------
       await b.dispose();
-      await waitFor(() => aSeesOffline != null,
-          description: 'A 感知 B 下线(presence)');
+      await waitFor(
+        () => aSeesOffline != null,
+        description: 'A 感知 B 下线(presence)',
+      );
 
       final m1 = await a.sendText(b.identity.deviceId, '离线消息一(经服务器)');
       final m2 = await a.sendText(b.identity.deviceId, '离线消息二(经服务器)');
@@ -133,18 +160,25 @@ void main() {
         deviceName: '远程B',
         rendezvousUrl: serverUrl,
       );
-      expect(b.identity.deviceId, a.peerById(b.identity.deviceId)!.deviceId,
-          reason: '重启后身份不变');
+      expect(
+        b.identity.deviceId,
+        a.peerById(b.identity.deviceId)!.deviceId,
+        reason: '重启后身份不变',
+      );
 
-      await waitFor(() => (b.rendezvous?.connected ?? false),
-          description: 'B 重新注册');
+      await waitFor(
+        () => (b.rendezvous?.connected ?? false),
+        description: 'B 重新注册',
+      );
       await waitFor(
         () => b.loadMessages(a.identity.deviceId).length >= 2,
         description: 'B 收到离线邮箱消息',
         timeout: const Duration(seconds: 30),
       );
-      final texts =
-          b.loadMessages(a.identity.deviceId).map((m) => m.text).toSet();
+      final texts = b
+          .loadMessages(a.identity.deviceId)
+          .map((m) => m.text)
+          .toSet();
       expect(texts, containsAll(['离线消息一(经服务器)', '离线消息二(经服务器)']));
       expect(
         b.loadMessages(a.identity.deviceId).map((m) => m.msgId).toSet(),

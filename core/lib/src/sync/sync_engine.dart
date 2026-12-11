@@ -44,10 +44,14 @@ class PeerStatusChanged extends EngineEvent {
   final bool online;
 }
 
-/// 解绑完成(本地信任已清除;UI 刷新会话列表/设备列表)。
+/// 解绑完成。UI 必须关闭对应聊天并清除其内存状态。
 class PeerRemoved extends EngineEvent {
-  PeerRemoved(this.peerId);
+  PeerRemoved(this.peerId, {this.peerName = '', this.remote = false});
   final String peerId;
+  final String peerName;
+
+  /// true=对端发起解除配对；false=本机用户主动解除。
+  final bool remote;
 }
 
 /// 文件消息到达(供传输层决定是否自动拉取)。
@@ -205,53 +209,67 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   /// 发送文本消息。
   Future<Message> sendText(String peerId, String text) async {
-    final msg = await _commitMessage(peerId, (lamport, createdAt) => Message(
-      msgId: const Uuid().v4(),
-      convId: Store.convIdFor(identity.deviceId, peerId),
-      senderId: identity.deviceId,
-      lamport: lamport,
-      createdAtMs: createdAt,
-      kind: Message.kindText,
-      text: text,
-    ));
+    final msg = await _commitMessage(
+      peerId,
+      (lamport, createdAt) => Message(
+        msgId: const Uuid().v4(),
+        convId: Store.convIdFor(identity.deviceId, peerId),
+        senderId: identity.deviceId,
+        lamport: lamport,
+        createdAtMs: createdAt,
+        kind: Message.kindText,
+        text: text,
+      ),
+    );
     _mirrorChat(peerId, msg);
     return msg;
   }
 
   /// 记录一条文件消息(由传输层调用,文件元数据已就绪)。
   Future<Message> commitFileMessage(
-      String peerId, pb.ChatMessage fileMsg) async {
-    final msg = await _commitMessage(peerId, (lamport, createdAt) => Message(
-      msgId: fileMsg.msgId,
-      convId: Store.convIdFor(identity.deviceId, peerId),
-      senderId: identity.deviceId,
-      lamport: lamport,
-      createdAtMs: createdAt,
-      kind: fileMsg.kind,
-      fileId: fileMsg.fileId,
-      fileName: fileMsg.fileName,
-      fileSize: fileMsg.fileSize.toInt(),
-      fileSha256: fileMsg.fileSha256.isEmpty ? null : fileMsg.fileSha256,
-      durationMs: fileMsg.durationMs,
-      fileState: Message.fileStatePending,
-    ));
+    String peerId,
+    pb.ChatMessage fileMsg,
+  ) async {
+    final msg = await _commitMessage(
+      peerId,
+      (lamport, createdAt) => Message(
+        msgId: fileMsg.msgId,
+        convId: Store.convIdFor(identity.deviceId, peerId),
+        senderId: identity.deviceId,
+        lamport: lamport,
+        createdAtMs: createdAt,
+        kind: fileMsg.kind,
+        fileId: fileMsg.fileId,
+        fileName: fileMsg.fileName,
+        fileSize: fileMsg.fileSize.toInt(),
+        fileSha256: fileMsg.fileSha256.isEmpty ? null : fileMsg.fileSha256,
+        durationMs: fileMsg.durationMs,
+        fileState: Message.fileStatePending,
+      ),
+    );
     _mirrorChat(peerId, msg);
     return msg;
   }
 
   /// 消息落库 + op 记录 + 在线推送(通用路径)。
   Future<Message> _commitMessage(
-      String peerId, Message Function(int lamport, int createdAt) build) async {
+    String peerId,
+    Message Function(int lamport, int createdAt) build,
+  ) async {
     final convId = Store.convIdFor(identity.deviceId, peerId);
     store.ensureConversation(convId, peerId);
-    final msg = build(store.nextLamport(convId),
-        DateTime.now().millisecondsSinceEpoch);
+    final msg = build(
+      store.nextLamport(convId),
+      DateTime.now().millisecondsSinceEpoch,
+    );
     store.insertMessage(msg);
     // 三态语义:在线 → 发送中;离线 → 已入队(存储转发必然送达,
     // 显示时钟而不是红色失败;旧版 45s 判死与离线补发语义冲突,
     // 造成"发一条红一条,过会儿又变绿")。
     store.setSendState(
-        msg.msgId, isOnline(peerId) ? Message.sendSending : Message.sendQueued);
+      msg.msgId,
+      isOnline(peerId) ? Message.sendSending : Message.sendQueued,
+    );
     final proto = _chatToProto(msg);
     final seq = store.appendOp(peerId, Op.typeMsg, proto.writeToBuffer());
     proto.opSeq = Int64(seq);
@@ -357,16 +375,27 @@ class SyncEngine extends pbg.SyncServiceBase {
     for (final self in selfPeers) {
       if (self.deviceId == peerId) continue; // 对方本身就是我的设备,无需镜像
       final seq = store.appendOp(
-          self.deviceId, Op.typeMsg, (proto..opSeq = Int64.ZERO).writeToBuffer());
-      _push(self.deviceId, pb.Envelope(
+        self.deviceId,
+        Op.typeMsg,
+        (proto..opSeq = Int64.ZERO).writeToBuffer(),
+      );
+      _push(
+        self.deviceId,
+        pb.Envelope(
           id: const Uuid().v4(),
-          chat: proto.deepCopy()..opSeq = Int64(seq)));
+          chat: proto.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
+
   /// 删除消息(Telegram 模式):本端硬删除 + 墓碑 op,对端在线即推、
   /// 不在线则重连补发。同时镜像给"我的设备"。
-  Future<void> deleteMessages(String peerId, List<String> msgIds,
-      {bool clearAll = false}) async {
+  Future<void> deleteMessages(
+    String peerId,
+    List<String> msgIds, {
+    bool clearAll = false,
+  }) async {
     _doDelete(peerId, peerId, msgIds, clearAll);
     // 镜像:我的设备上删除同一个会话(conv_peer=peerId)。
     for (final self in store.selfPeers()) {
@@ -376,47 +405,65 @@ class SyncEngine extends pbg.SyncServiceBase {
   }
 
   void _doDelete(
-      String targetPeer, String convPeer, List<String> msgIds, bool clearAll) {
+    String targetPeer,
+    String convPeer,
+    List<String> msgIds,
+    bool clearAll,
+  ) {
     final convId = Store.convIdFor(identity.deviceId, convPeer);
     if (clearAll) {
       store.clearConversation(convId);
     } else {
       store.deleteMessages(convId, msgIds);
     }
-    final deleted =
-        pb.ChatDeleted(msgIds: msgIds, clearAll: clearAll);
-    final seq =
-        store.appendOp(targetPeer, Op.typeDelete, deleted.writeToBuffer());
+    final deleted = pb.ChatDeleted(msgIds: msgIds, clearAll: clearAll);
+    final seq = store.appendOp(
+      targetPeer,
+      Op.typeDelete,
+      deleted.writeToBuffer(),
+    );
     // 线上消息的 conv_peer 语义 = "接收方视角下的会话对方":
     //  - 直发(target==convPeer):留空,接收方回退到信封发送者,即正确会话对方;
     //  - 镜像(target 是我的设备):填 convPeer,使其落到与我对应设备的会话。
     final wireConvPeer = targetPeer == convPeer ? '' : convPeer;
-    _push(targetPeer, pb.Envelope(
-      id: const Uuid().v4(),
-      chatDeleted: pb.ChatDeleted(
+    _push(
+      targetPeer,
+      pb.Envelope(
+        id: const Uuid().v4(),
+        chatDeleted: pb.ChatDeleted(
           opSeq: Int64(seq),
           msgIds: msgIds,
           clearAll: clearAll,
-          convPeer: wireConvPeer),
-    ));
+          convPeer: wireConvPeer,
+        ),
+      ),
+    );
     _events.add(MessagesDeleted(targetPeer, msgIds, clearAll));
   }
 
   /// 剪贴板同步(瞬态,不落库不补发)。
   void sendClipboard(String peerId, String text) {
-    _push(peerId, pb.Envelope(
-      id: const Uuid().v4(),
-      clipboard: pb.ClipboardSync(
-          text: text, atMs: Int64(DateTime.now().millisecondsSinceEpoch)),
-    ));
+    _push(
+      peerId,
+      pb.Envelope(
+        id: const Uuid().v4(),
+        clipboard: pb.ClipboardSync(
+          text: text,
+          atMs: Int64(DateTime.now().millisecondsSinceEpoch),
+        ),
+      ),
+    );
   }
 
   /// 取消文件传输信号。
   void sendFileCancel(String peerId, String fileId) {
-    _push(peerId, pb.Envelope(
-      id: const Uuid().v4(),
-      fileCancel: pb.FileCancel(fileId: fileId),
-    ));
+    _push(
+      peerId,
+      pb.Envelope(
+        id: const Uuid().v4(),
+        fileCancel: pb.FileCancel(fileId: fileId),
+      ),
+    );
   }
 
   /// 对端上线(被发现在线/已知地址变化)时调用,确保连出会话存在。
@@ -424,7 +471,9 @@ class SyncEngine extends pbg.SyncServiceBase {
   /// 对方不在局域网时宣告本来就停,重试纯属浪费且造成状态闪跳。
   void ensureSession(Peer peer, {String? host, int? port}) {
     final existing = _sessions[peer.deviceId];
-    if (existing != null && existing.isOpen) return;
+    // 建连中(in-flight)也算忙:gRPC 是惰性建连,若只看 isOpen,
+    // 每 3s 一次的发现宣告都会把正在握手的会话拆掉重来。
+    if (existing != null && existing.isBusy) return;
     if (existing != null && existing.gaveUp) {
       existing.dispose();
       _sessions.remove(peer.deviceId);
@@ -446,7 +495,11 @@ class SyncEngine extends pbg.SyncServiceBase {
   /// 对端地址刷新(发现层回调)。
   void notePeerAddress(Peer peer, String host, int port) {
     store.updatePeerSeen(
-        peer.deviceId, host, port, DateTime.now().millisecondsSinceEpoch);
+      peer.deviceId,
+      host,
+      port,
+      DateTime.now().millisecondsSinceEpoch,
+    );
     peer.lastHost = host;
     peer.lastPort = port;
     ensureSession(peer, host: host, port: port);
@@ -482,6 +535,16 @@ class SyncEngine extends pbg.SyncServiceBase {
     // 1) 连出会话(其 dispose 会注销 sink、关闭通道、取消重连定时器)。
     _sessions[peerId]?.dispose();
     _sessions.remove(peerId);
+    // 1.5) 外部链路(WebRTC):必须走 detachExternalTransport 才能取消
+    // incoming 订阅并清掉 _ext* 映射。只关 sink 会留下"只收不发"的
+    // 僵尸链路:对端继续投递、本端 ACK/回执全部丢弃。
+    final extSinks = _extPeerOf.entries
+        .where((e) => e.value == peerId)
+        .map((e) => e.key)
+        .toList(growable: false);
+    for (final sink in extSinks) {
+      detachExternalTransport(peerId, sink);
+    }
     // 2) 对端连入的服务端 sink:关闭即触发 handler 的 yield* 收尾与注销。
     final set = _sinks[peerId];
     if (set != null) {
@@ -502,14 +565,21 @@ class SyncEngine extends pbg.SyncServiceBase {
   /// [extraTargets] 追加接收方(新拉入的成员 / 被移出者,用于告知变更)。
   /// [dissolve] true 时通知成员解散并删除本地群数据。
   /// [avatarPng] 群头像(门面从 avatars/group_<id>.png 读取)。
-  void broadcastGroupSync(Group group,
-      {Set<String>? extraTargets,
-      bool dissolve = false,
-      List<int>? avatarPng}) {
+  void broadcastGroupSync(
+    Group group, {
+    Set<String>? extraTargets,
+    bool dissolve = false,
+    List<int>? avatarPng,
+  }) {
+    // 只发给 peers 表里存在的设备:未互相配对的群成员(例如群成员之间
+    // 没配对)没有 ops 归属,appendOp 会抛 StateError,让整个扇出半途
+    // 中断(改名/踢人/退群/解散全部受影响)。
     final targets = <String>{
-      ...group.memberIds.where((id) => id != identity.deviceId),
+      ...group.memberIds.where(
+        (id) => id != identity.deviceId && store.getPeer(id) != null,
+      ),
       ...store.selfPeers().map((s) => s.deviceId),
-      ...?extraTargets,
+      ...?extraTargets?.where((id) => store.getPeer(id) != null),
     };
     final avatar = (avatarPng != null && avatarPng.length <= 96 * 1024)
         ? avatarPng
@@ -524,9 +594,13 @@ class SyncEngine extends pbg.SyncServiceBase {
     );
     for (final target in targets) {
       final seq = store.appendOp(target, Op.typeGroup, def.writeToBuffer());
-      _push(target, pb.Envelope(
+      _push(
+        target,
+        pb.Envelope(
           id: const Uuid().v4(),
-          groupSync: def.deepCopy()..opSeq = Int64(seq)));
+          groupSync: def.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
 
@@ -543,22 +617,42 @@ class SyncEngine extends pbg.SyncServiceBase {
     }
     if (gs.memberIds.isEmpty) return;
     if (!gs.memberIds.contains(identity.deviceId)) {
-      // 被移出群:删除本地群与群消息(保留 ops 供幂等)。
-      // 例外:同步来自"我的设备"= 我在其他端主动退群的镜像,
-      // 按退群语义保留历史(旧版走"被移出"路径全删,违反镜像承诺)。
       final fromMyDevice = store.isSelfDevice(peerId);
-      if (store.getGroup(gs.groupId) != null) {
+      final existing = store.getGroup(gs.groupId);
+      // 多设备群镜像:本机不一定要在 memberIds 里。来源自设备本身仍是
+      // 群成员、且本机尚未建群时,接受定义让镜像消息有会话可归属;
+      // 若来源自设备也已不在成员中,则是"我在其他端退群",不能重建。
+      if (existing == null && fromMyDevice && gs.memberIds.contains(peerId)) {
+        store.insertGroup(
+          Group(
+            id: gs.groupId,
+            name: gs.name,
+            createdAtMs: gs.createdAtMs.toInt(),
+            memberIds: gs.memberIds,
+          ),
+        );
+        if (gs.avatarPng.isNotEmpty) {
+          onGroupAvatar?.call(gs.groupId, gs.avatarPng);
+        }
+        _events.add(GroupSynced(gs.groupId));
+        return;
+      }
+      // 被移出群:删除本地群与群消息(保留 ops 供幂等)。
+      // 同步来自"我的设备"= 我在其他端主动退群的镜像,保留历史。
+      if (existing != null) {
         store.deleteGroup(gs.groupId, keepMessages: fromMyDevice);
         _events.add(GroupSynced(gs.groupId));
       }
       return;
     }
-    store.insertGroup(Group(
-      id: gs.groupId,
-      name: gs.name,
-      createdAtMs: gs.createdAtMs.toInt(),
-      memberIds: gs.memberIds,
-    ));
+    store.insertGroup(
+      Group(
+        id: gs.groupId,
+        name: gs.name,
+        createdAtMs: gs.createdAtMs.toInt(),
+        memberIds: gs.memberIds,
+      ),
+    );
     if (gs.avatarPng.isNotEmpty) {
       onGroupAvatar?.call(gs.groupId, gs.avatarPng);
     }
@@ -593,7 +687,9 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   /// 群文件消息(传输层调用):元数据扇出,各成员向发送者拉取文件本体。
   Future<Message> commitGroupFileMessage(
-      String groupId, pb.ChatMessage fileMsg) async {
+    String groupId,
+    pb.ChatMessage fileMsg,
+  ) async {
     final convId = Group.convIdOf(groupId);
     final msg = Message(
       msgId: fileMsg.msgId,
@@ -623,36 +719,55 @@ class SyncEngine extends pbg.SyncServiceBase {
     // 发送状态三态(与 1:1 同语义):无收件人(全员解配)视为完成。
     if (recipients.isNotEmpty) {
       final anyOnline = recipients.any((m) => isOnline(m));
-      store.setSendState(proto.msgId,
-          anyOnline ? Message.sendSending : Message.sendQueued);
+      store.setSendState(
+        proto.msgId,
+        anyOnline ? Message.sendSending : Message.sendQueued,
+      );
     }
     for (final memberId in recipients) {
       final seq = store.appendOp(
-          memberId, Op.typeMsg, (proto..opSeq = Int64.ZERO).writeToBuffer());
+        memberId,
+        Op.typeMsg,
+        (proto..opSeq = Int64.ZERO).writeToBuffer(),
+      );
       // 全员追踪【各自序号空间】的 seq(旧版只追踪第一个成员:第一个
       // 成员离线时即使其他人都收到了也显示失败;且 firstSeq 是第一个
       // 成员的序号空间,其他成员的 ACK 永远匹配不到)。
       // 语义 = 任一成员游标覆盖即送达(_markDelivered 按 peerId 匹配)。
       _trackPending(memberId, seq, proto.msgId);
       // deepCopy:见 _mirrorChat 注释(序号空间串号问题)。
-      _push(memberId, pb.Envelope(
+      _push(
+        memberId,
+        pb.Envelope(
           id: const Uuid().v4(),
-          chat: proto.deepCopy()..opSeq = Int64(seq)));
+          chat: proto.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
     // 镜像到我的设备(group_id 已带,接收端按群会话落地)。
     for (final self in store.selfPeers()) {
       if (recipients.contains(self.deviceId)) continue;
       final seq = store.appendOp(
-          self.deviceId, Op.typeMsg, (proto..opSeq = Int64.ZERO).writeToBuffer());
-      _push(self.deviceId, pb.Envelope(
+        self.deviceId,
+        Op.typeMsg,
+        (proto..opSeq = Int64.ZERO).writeToBuffer(),
+      );
+      _push(
+        self.deviceId,
+        pb.Envelope(
           id: const Uuid().v4(),
-          chat: proto.deepCopy()..opSeq = Int64(seq)));
+          chat: proto.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
 
   /// 删除群消息(全体成员 + 镜像)。
-  Future<void> deleteGroupMessages(String groupId, List<String> msgIds,
-      {bool clearAll = false}) async {
+  Future<void> deleteGroupMessages(
+    String groupId,
+    List<String> msgIds, {
+    bool clearAll = false,
+  }) async {
     final convId = Group.convIdOf(groupId);
     if (clearAll) {
       store.clearConversation(convId);
@@ -667,15 +782,22 @@ class SyncEngine extends pbg.SyncServiceBase {
     ];
     for (final target in targets) {
       final seq = store.appendOp(
-          target, Op.typeDelete, (payload..opSeq = Int64.ZERO).writeToBuffer());
-      _push(target, pb.Envelope(
-        id: const Uuid().v4(),
-        chatDeleted: pb.ChatDeleted(
+        target,
+        Op.typeDelete,
+        (payload..opSeq = Int64.ZERO).writeToBuffer(),
+      );
+      _push(
+        target,
+        pb.Envelope(
+          id: const Uuid().v4(),
+          chatDeleted: pb.ChatDeleted(
             opSeq: Int64(seq),
             msgIds: msgIds,
             clearAll: clearAll,
-            groupId: groupId),
-      ));
+            groupId: groupId,
+          ),
+        ),
+      );
     }
     _events.add(MessagesDeleted(groupId, msgIds, clearAll));
   }
@@ -703,9 +825,13 @@ class SyncEngine extends pbg.SyncServiceBase {
     for (final t in targets) {
       if (t == identity.deviceId) continue;
       final seq = store.appendOp(t, Op.typeReceipt, receipt.writeToBuffer());
-      _push(t, pb.Envelope(
+      _push(
+        t,
+        pb.Envelope(
           id: const Uuid().v4(),
-          readReceipt: receipt.deepCopy()..opSeq = Int64(seq)));
+          readReceipt: receipt.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
     // 本地点火:刷新会话未读徽标等 UI。
     _events.add(ReceiptsUpdated(convKey, unread));
@@ -727,10 +853,26 @@ class SyncEngine extends pbg.SyncServiceBase {
       _events.add(ReceiptsUpdated(convKey, rr.msgIds));
     }
     // 转发给我的其他设备(镜像副本按原作者 ID 命中,各自更新气泡)。
-    for (final self in store.selfPeers()) {
-      if (self.deviceId == peerId) continue;
-      _push(self.deviceId,
-          pb.Envelope(id: const Uuid().v4(), readReceipt: rr));
+    // 只转发"来自普通对端"的回执:来自自设备的消息再转发会在 ≥3 台
+    // 我的设备间无限乒乓。转发必须为目标重新分配 opSeq 并落 ops 表,
+    // 否则会把来源设备的序号塞进目标设备的游标空间,导致假 ACK / 提前
+    // 压缩(丢消息),且离线时无法补发。
+    if (!store.isSelfDevice(peerId)) {
+      for (final self in store.selfPeers()) {
+        if (self.deviceId == peerId) continue;
+        final seq = store.appendOp(
+          self.deviceId,
+          Op.typeReceipt,
+          rr.writeToBuffer(),
+        );
+        _push(
+          self.deviceId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            readReceipt: rr.deepCopy()..opSeq = Int64(seq),
+          ),
+        );
+      }
     }
   }
 
@@ -753,13 +895,21 @@ class SyncEngine extends pbg.SyncServiceBase {
     for (final t in targets) {
       if (t == identity.deviceId) continue;
       final seq = store.appendOp(t, Op.typeReaction, update.writeToBuffer());
-      _push(t, pb.Envelope(
+      _push(
+        t,
+        pb.Envelope(
           id: const Uuid().v4(),
-          reaction: update.deepCopy()..opSeq = Int64(seq)));
+          reaction: update.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
 
-  void _applyReaction(String peerId, pb.ReactionUpdate ru, {bool local = false}) {
+  void _applyReaction(
+    String peerId,
+    pb.ReactionUpdate ru, {
+    bool local = false,
+  }) {
     _advanceCursor(peerId, ru.opSeq);
     if (ru.msgId.isEmpty || ru.deviceId.isEmpty) return;
     store.updateReaction(ru.msgId, ru.deviceId, ru.emoji);
@@ -767,19 +917,32 @@ class SyncEngine extends pbg.SyncServiceBase {
         ? ru.groupId
         : (ru.convPeer.isNotEmpty ? ru.convPeer : peerId);
     _events.add(ReactionsChanged(convKey, ru.msgId));
-    // 转发给我的其他设备(收到他人回应时)。
-    if (!local) {
+    // 转发给我的其他设备(收到他人回应时)。同样:自设备来源不再转发
+    // (防 ≥3 台镜像设备回环),并为目标重新分配序号 + 落 ops。
+    if (!local && !store.isSelfDevice(peerId)) {
       for (final self in store.selfPeers()) {
         if (self.deviceId == peerId) continue;
-        _push(self.deviceId,
-            pb.Envelope(id: const Uuid().v4(), reaction: ru));
+        final seq = store.appendOp(
+          self.deviceId,
+          Op.typeReaction,
+          ru.writeToBuffer(),
+        );
+        _push(
+          self.deviceId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            reaction: ru.deepCopy()..opSeq = Int64(seq),
+          ),
+        );
       }
     }
   }
 
   @override
   Stream<pb.Envelope> channel(
-      ServiceCall call, Stream<pb.Envelope> requestStream) async* {
+    ServiceCall call,
+    Stream<pb.Envelope> requestStream,
+  ) async* {
     final peer = Auth.verify(call, store);
     final peerId = peer.deviceId;
 
@@ -806,8 +969,14 @@ class SyncEngine extends pbg.SyncServiceBase {
     final wasOffline = !isOnline(peerId);
     _sinks.putIfAbsent(peerId, () => {}).add(sink);
     // 新链路:活性计时从现在起算(40s 内没有任何来信即判半开)。
-    _peerLastRecv.putIfAbsent(peerId, () => DateTime.now().millisecondsSinceEpoch);
+    _peerLastRecv.putIfAbsent(
+      peerId,
+      () => DateTime.now().millisecondsSinceEpoch,
+    );
     _startIdleSweep();
+    // sink 注册只代表本端已可写;这里主动发一次 Hello,让对端尽快
+    // 回带游标,避免"已注册但尚未收到任何数据"时消息要等下一轮重连。
+    _sinks[peerId]?.last.add(buildHello(peerId));
     // "在线"上报时机:不再在 sink 注册时报在线(gRPC 惰性建连,
     // 发起调用 ≠ 连上了;对端已消失时每次重连尝试都会先假报在线
     // ~10s 再转离线,造成状态闪跳)。真正的在线判定移到
@@ -819,11 +988,18 @@ class SyncEngine extends pbg.SyncServiceBase {
     // 会话建立即互推个人资料(名称/头像),对端 UI 立即可用。
     final profile = profileProvider?.call();
     if (profile != null) {
-      final seq =
-          store.appendOp(peerId, Op.typeProfile, profile.writeToBuffer());
-      _push(peerId, pb.Envelope(
+      final seq = store.appendOp(
+        peerId,
+        Op.typeProfile,
+        profile.writeToBuffer(),
+      );
+      _push(
+        peerId,
+        pb.Envelope(
           id: const Uuid().v4(),
-          profileUpdate: profile.deepCopy()..opSeq = Int64(seq)));
+          profileUpdate: profile.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
 
@@ -849,9 +1025,13 @@ class SyncEngine extends pbg.SyncServiceBase {
     final bytes = profile.writeToBuffer();
     for (final p in store.allPeers()) {
       final seq = store.appendOp(p.deviceId, Op.typeProfile, bytes);
-      _push(p.deviceId, pb.Envelope(
+      _push(
+        p.deviceId,
+        pb.Envelope(
           id: const Uuid().v4(),
-          profileUpdate: profile.deepCopy()..opSeq = Int64(seq)));
+          profileUpdate: profile.deepCopy()..opSeq = Int64(seq),
+        ),
+      );
     }
   }
 
@@ -860,10 +1040,13 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   /// 发送解绑通知(仅活链路;由门面在链路建立时触发)。
   void sendUnpairNotice(String peerId) {
-    _push(peerId, pb.Envelope(
-      id: const Uuid().v4(),
-      unpairNotice: pb.UnpairNotice(deviceId: identity.deviceId),
-    ));
+    _push(
+      peerId,
+      pb.Envelope(
+        id: const Uuid().v4(),
+        unpairNotice: pb.UnpairNotice(deviceId: identity.deviceId),
+      ),
+    );
   }
 
   void _unregisterSink(String peerId, StreamController<pb.Envelope> sink) {
@@ -959,7 +1142,8 @@ class SyncEngine extends pbg.SyncServiceBase {
     _peerLastRecv[peerId] = DateTime.now().millisecondsSinceEpoch;
     // 在线判定的权威时刻:收到该对端第一个信封(Hello/心跳/任何数据)
     // 才上报在线——此刻 TCP+TLS+鉴权确已完成。
-    if (_sinks[peerId]?.isNotEmpty == true && !_announcedOnline.contains(peerId)) {
+    if (_sinks[peerId]?.isNotEmpty == true &&
+        !_announcedOnline.contains(peerId)) {
       _announcedOnline.add(peerId);
       _events.add(PeerStatusChanged(peerId, true));
     }
@@ -985,13 +1169,24 @@ class SyncEngine extends pbg.SyncServiceBase {
         store.compactOps(peerId, cursor);
         _markDelivered(peerId, cursor);
       case pb.Envelope_Payload.fileFetch:
-        _events.add(FileFetchRequested(peerId, env.fileFetch.fileId,
-            env.fileFetch.offset.toInt(), env.fileFetch.attempt));
+        _events.add(
+          FileFetchRequested(
+            peerId,
+            env.fileFetch.fileId,
+            env.fileFetch.offset.toInt(),
+            env.fileFetch.attempt,
+          ),
+        );
       case pb.Envelope_Payload.fileData:
         _events.add(FileDataReceived(peerId, env.fileData));
       case pb.Envelope_Payload.fileDataAck:
-        _events.add(FileDataAcked(peerId, env.fileDataAck.fileId,
-            env.fileDataAck.ackedOffset.toInt()));
+        _events.add(
+          FileDataAcked(
+            peerId,
+            env.fileDataAck.fileId,
+            env.fileDataAck.ackedOffset.toInt(),
+          ),
+        );
       case pb.Envelope_Payload.callOffer:
         _events.add(CallOfferReceived(peerId, env.callOffer));
       case pb.Envelope_Payload.callAnswer:
@@ -1026,10 +1221,13 @@ class SyncEngine extends pbg.SyncServiceBase {
         // 心跳回执:让单向会话(仅一侧拨出)的两端都能看到活性,
         // 空闲清扫不会误杀健康链路。回执不再回,无循环。
         if (!env.heartbeat.reply) {
-          _push(peerId, pb.Envelope(
-            id: const Uuid().v4(),
-            heartbeat: pb.Heartbeat(atMs: env.heartbeat.atMs, reply: true),
-          ));
+          _push(
+            peerId,
+            pb.Envelope(
+              id: const Uuid().v4(),
+              heartbeat: pb.Heartbeat(atMs: env.heartbeat.atMs, reply: true),
+            ),
+          );
         }
       case pb.Envelope_Payload.fileOffer:
       case pb.Envelope_Payload.fileAnswer:
@@ -1073,11 +1271,14 @@ class SyncEngine extends pbg.SyncServiceBase {
     _extHeartbeatTimer ??= Timer.periodic(heartbeatInterval, (_) {
       for (final sink in _externalSubs.keys.toList()) {
         try {
-          sink.add(pb.Envelope(
-            id: const Uuid().v4(),
-            heartbeat: pb.Heartbeat(
-                atMs: Int64(DateTime.now().millisecondsSinceEpoch)),
-          ));
+          sink.add(
+            pb.Envelope(
+              id: const Uuid().v4(),
+              heartbeat: pb.Heartbeat(
+                atMs: Int64(DateTime.now().millisecondsSinceEpoch),
+              ),
+            ),
+          );
         } catch (_) {}
       }
     });
@@ -1121,7 +1322,9 @@ class SyncEngine extends pbg.SyncServiceBase {
   /// 返回的 sink 用于向对端【发送】信封;[incoming] 为对端来的信封流。
   /// 注册后自动发送 Hello 触发双向 op 补发。
   StreamController<pb.Envelope> attachExternalTransport(
-      String peerId, Stream<pb.Envelope> incoming) {
+    String peerId,
+    Stream<pb.Envelope> incoming,
+  ) {
     final peer = store.getPeer(peerId);
     if (peer == null) {
       throw StateError('attachExternalTransport: unknown peer $peerId');
@@ -1147,7 +1350,9 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   /// 断开并注销外部链路。
   void detachExternalTransport(
-      String peerId, StreamController<pb.Envelope> sink) {
+    String peerId,
+    StreamController<pb.Envelope> sink,
+  ) {
     final sub = _externalSubs.remove(sink);
     _extPeerOf.remove(sink);
     _extLastRecv.remove(sink);
@@ -1174,34 +1379,45 @@ class SyncEngine extends pbg.SyncServiceBase {
       } else if (op.type == Op.typeGroup) {
         final gs = pb.GroupSync.fromBuffer(op.payload);
         env = pb.Envelope(
-            id: const Uuid().v4(), groupSync: gs..opSeq = Int64(op.seq));
+          id: const Uuid().v4(),
+          groupSync: gs..opSeq = Int64(op.seq),
+        );
       } else if (op.type == Op.typeProfile) {
         final pu = pb.ProfileUpdate.fromBuffer(op.payload);
         env = pb.Envelope(
-            id: const Uuid().v4(), profileUpdate: pu..opSeq = Int64(op.seq));
+          id: const Uuid().v4(),
+          profileUpdate: pu..opSeq = Int64(op.seq),
+        );
       } else if (op.type == Op.typeReaction) {
         final ru = pb.ReactionUpdate.fromBuffer(op.payload);
         env = pb.Envelope(
-            id: const Uuid().v4(), reaction: ru..opSeq = Int64(op.seq));
+          id: const Uuid().v4(),
+          reaction: ru..opSeq = Int64(op.seq),
+        );
       } else if (op.type == Op.typeReceipt) {
         final rr = pb.ReadReceipt.fromBuffer(op.payload);
         env = pb.Envelope(
-            id: const Uuid().v4(), readReceipt: rr..opSeq = Int64(op.seq));
+          id: const Uuid().v4(),
+          readReceipt: rr..opSeq = Int64(op.seq),
+        );
       } else if (op.type == Op.typeNoop) {
         // 过期墓碑占位:只推进对端游标。
         env = pb.Envelope(
-            id: const Uuid().v4(), noop: pb.Noop(opSeq: Int64(op.seq)));
+          id: const Uuid().v4(),
+          noop: pb.Noop(opSeq: Int64(op.seq)),
+        );
       } else {
         final del = pb.ChatDeleted.fromBuffer(op.payload);
         env = pb.Envelope(
-            id: const Uuid().v4(),
-            chatDeleted: pb.ChatDeleted(
-              opSeq: Int64(op.seq),
-              msgIds: del.msgIds,
-              clearAll: del.clearAll,
-              convPeer: del.convPeer,
-              groupId: del.groupId,
-            ));
+          id: const Uuid().v4(),
+          chatDeleted: pb.ChatDeleted(
+            opSeq: Int64(op.seq),
+            msgIds: del.msgIds,
+            clearAll: del.clearAll,
+            convPeer: del.convPeer,
+            groupId: del.groupId,
+          ),
+        );
       }
       _push(peer.deviceId, env);
     }
@@ -1232,8 +1448,9 @@ class SyncEngine extends pbg.SyncServiceBase {
         fileSize: chat.fileSize == Int64.ZERO ? null : chat.fileSize.toInt(),
         fileSha256: chat.fileSha256.isEmpty ? null : chat.fileSha256,
         durationMs: chat.durationMs,
-        fileState:
-            Message.hasFilePayload(chat.kind) ? Message.fileStatePending : 0,
+        fileState: Message.hasFilePayload(chat.kind)
+            ? Message.fileStatePending
+            : 0,
       );
     } else {
       // 多设备镜像:conv_peer 指明会话实际属于哪个对方设备。
@@ -1254,22 +1471,28 @@ class SyncEngine extends pbg.SyncServiceBase {
         fileSize: chat.fileSize == Int64.ZERO ? null : chat.fileSize.toInt(),
         fileSha256: chat.fileSha256.isEmpty ? null : chat.fileSha256,
         durationMs: chat.durationMs,
-        fileState:
-            Message.hasFilePayload(chat.kind) ? Message.fileStatePending : 0,
+        fileState: Message.hasFilePayload(chat.kind)
+            ? Message.fileStatePending
+            : 0,
       );
     }
+    store.observeLamport(msg.convId, msg.lamport);
     final isNew = store.insertMessage(msg);
     _advanceCursor(peerId, chat.opSeq);
     if (isNew) {
       _events.add(MessageAdded(convKey, msg));
       if (Message.hasFilePayload(msg.kind)) {
         // 群文件:向原作者(信封对端或显式 sender)拉取。
-        _events.add(FileMessageArrived(senderId == identity.deviceId ? peerId : senderId, msg));
+        _events.add(
+          FileMessageArrived(
+            senderId == identity.deviceId ? peerId : senderId,
+            msg,
+          ),
+        );
       }
-      // 入向镜像:收到的原始消息同步给"我的设备"(带 conv_peer/group_id,
-      // 镜像消息本身带标记,不再二次转发,防回环)。
-      if (chat.convPeer.isEmpty &&
-          chat.groupId.isEmpty &&
+      // 入向镜像:收到的原始 1:1 / 群消息同步给"我的设备"。
+      // 镜像来自自设备时不再二次转发,防止多端回环。
+      if ((chat.groupId.isNotEmpty || chat.convPeer.isEmpty) &&
           !store.isSelfDevice(peerId) &&
           store.selfPeers().isNotEmpty) {
         final mirror = pb.ChatMessage(
@@ -1282,14 +1505,25 @@ class SyncEngine extends pbg.SyncServiceBase {
           fileName: chat.fileName,
           fileSize: chat.fileSize,
           fileSha256: chat.fileSha256,
-          convPeer: peerId,
+          durationMs: chat.durationMs,
+          groupId: chat.groupId,
+          convPeer: chat.groupId.isEmpty ? peerId : '',
           sender: senderId,
         );
         for (final self in store.selfPeers()) {
           if (self.deviceId == peerId) continue;
-          mirror.opSeq = Int64(store.appendOp(self.deviceId, Op.typeMsg,
-              (mirror..opSeq = Int64.ZERO).writeToBuffer()));
-          _push(self.deviceId, pb.Envelope(id: const Uuid().v4(), chat: mirror));
+          final seq = store.appendOp(
+            self.deviceId,
+            Op.typeMsg,
+            (mirror..opSeq = Int64.ZERO).writeToBuffer(),
+          );
+          _push(
+            self.deviceId,
+            pb.Envelope(
+              id: const Uuid().v4(),
+              chat: mirror.deepCopy()..opSeq = Int64(seq),
+            ),
+          );
         }
       }
       // 群消息中继:成员 C 不在线时可经其他在线成员转达——
@@ -1328,17 +1562,27 @@ class SyncEngine extends pbg.SyncServiceBase {
       for (final self in store.selfPeers()) {
         if (self.deviceId == peerId) continue;
         final payload = pb.ChatDeleted(
-            msgIds: del.msgIds, clearAll: del.clearAll, convPeer: peerId);
-        final seq = store.appendOp(self.deviceId, Op.typeDelete,
-            (payload..opSeq = Int64.ZERO).writeToBuffer());
-        _push(self.deviceId, pb.Envelope(
-          id: const Uuid().v4(),
-          chatDeleted: pb.ChatDeleted(
+          msgIds: del.msgIds,
+          clearAll: del.clearAll,
+          convPeer: peerId,
+        );
+        final seq = store.appendOp(
+          self.deviceId,
+          Op.typeDelete,
+          (payload..opSeq = Int64.ZERO).writeToBuffer(),
+        );
+        _push(
+          self.deviceId,
+          pb.Envelope(
+            id: const Uuid().v4(),
+            chatDeleted: pb.ChatDeleted(
               opSeq: Int64(seq),
               msgIds: del.msgIds,
               clearAll: del.clearAll,
-              convPeer: peerId),
-        ));
+              convPeer: peerId,
+            ),
+          ),
+        );
       }
     }
   }
@@ -1364,33 +1608,48 @@ class SyncEngine extends pbg.SyncServiceBase {
     }
     if (prefix > peer.myAppliedSeq) {
       store.setMyAppliedSeq(peerId, prefix);
-      _push(peerId, pb.Envelope(
-        id: const Uuid().v4(),
-        syncAck: pb.SyncAck(appliedPeerSeq: Int64(prefix)),
-      ));
+      // 已连续确认的序号无需永久留在集合中;只保留未来的乱序空洞。
+      // 旧版全量累积,长跑会话会无界增长。
+      set.removeWhere((applied) => applied <= prefix);
+      _push(
+        peerId,
+        pb.Envelope(
+          id: const Uuid().v4(),
+          syncAck: pb.SyncAck(appliedPeerSeq: Int64(prefix)),
+        ),
+      );
     } else if (seq > prefix + 1) {
       // 检测到空洞:主动发 Hello 请对端按当前游标重放,尽快补洞,
       // 不必等下一次重连。
-      _push(peerId, pb.Envelope(
-        id: const Uuid().v4(),
-        hello: pb.Hello(appliedPeerSeq: Int64(prefix)),
-      ));
+      _push(
+        peerId,
+        pb.Envelope(
+          id: const Uuid().v4(),
+          hello: pb.Hello(appliedPeerSeq: Int64(prefix)),
+        ),
+      );
     }
   }
 
+  /// 解绑后清理该 peer 的内存游标状态。
+  /// 否则未来重新配对同一 deviceId 时,旧的乱序序号可能污染新游标。
+  void resetPeerSyncState(String peerId) {
+    _appliedOps.remove(peerId);
+  }
+
   pb.ChatMessage _chatToProto(Message m, {int? opSeq}) => pb.ChatMessage(
-        msgId: m.msgId,
-        opSeq: Int64(opSeq ?? 0),
-        lamport: Int64(m.lamport),
-        createdAtMs: Int64(m.createdAtMs),
-        kind: m.kind,
-        text: m.text,
-        fileId: m.fileId ?? '',
-        fileName: m.fileName ?? '',
-        fileSize: Int64(m.fileSize ?? 0),
-        fileSha256: m.fileSha256 ?? '',
-        durationMs: m.durationMs,
-      );
+    msgId: m.msgId,
+    opSeq: Int64(opSeq ?? 0),
+    lamport: Int64(m.lamport),
+    createdAtMs: Int64(m.createdAtMs),
+    kind: m.kind,
+    text: m.text,
+    fileId: m.fileId ?? '',
+    fileName: m.fileName ?? '',
+    fileSize: Int64(m.fileSize ?? 0),
+    fileSha256: m.fileSha256 ?? '',
+    durationMs: m.durationMs,
+  );
 
   /// 供会话内部使用:连出通道打开时发送 Hello。
   pb.Envelope buildHello(String peerId) {
@@ -1404,8 +1663,10 @@ class SyncEngine extends pbg.SyncServiceBase {
   void registerSessionSink(String peerId, StreamController<pb.Envelope> sink) =>
       _registerSink(peerId, sink);
 
-  void unregisterSessionSink(String peerId, StreamController<pb.Envelope> sink) =>
-      _unregisterSink(peerId, sink);
+  void unregisterSessionSink(
+    String peerId,
+    StreamController<pb.Envelope> sink,
+  ) => _unregisterSink(peerId, sink);
 
   Future<void> dispose() async {
     _idleSweepTimer?.cancel();
@@ -1465,6 +1726,11 @@ class _OutgoingSession {
   bool _disposed = false;
   bool _open = false;
 
+  /// 建连中:已发起 RPC 但还没收到对端任何信封。
+  /// 不能把它当成 open(否则保存失败计数、退避永不生效),
+  /// 也不能当成空闲(否则发现层每次宣告都会重建会话)。
+  bool _connecting = false;
+
   /// 连续建连失败次数(成功一次即清零)。
   int _consecutiveFails = 0;
 
@@ -1476,10 +1742,14 @@ class _OutgoingSession {
 
   bool get isOpen => _open;
 
+  /// 打开中或建连中(发现层刷新地址时不应重建)。
+  bool get isBusy => _open || _connecting;
+
   void start() => unawaited(_connect());
 
   Future<void> _connect() async {
     if (_disposed) return;
+    _connecting = true;
     _channel = PeerChannel.connect(
       host: host,
       port: port,
@@ -1497,30 +1767,48 @@ class _OutgoingSession {
           metadata: Auth.metadata(engine.identity.deviceId, peer.token),
         ),
       );
+      var gotData = false;
       _inSub = responses.listen(
-        (env) => engine._handleIncoming(peer, env),
+        (env) {
+          // 在线/可写状态的权威时刻:收到对端第一个信封。
+          // gRPC 返回 stream 只代表"发起了调用",TCP+TLS 可能还没建立。
+          if (!gotData) {
+            gotData = true;
+            _connecting = false;
+            _open = true;
+            _consecutiveFails = 0;
+            _backoff = const Duration(seconds: 1);
+            _startHeartbeat(out);
+          }
+          engine._handleIncoming(peer, env);
+        },
         onError: (Object e) => _onClosed(
-            fatal: e is GrpcError && e.code == StatusCode.unauthenticated),
+          fatal: e is GrpcError && e.code == StatusCode.unauthenticated,
+        ),
         onDone: () => _onClosed(),
         cancelOnError: true,
       );
       engine.registerSessionSink(peer.deviceId, out);
       out.add(engine.buildHello(peer.deviceId));
-      _open = true;
-      _backoff = const Duration(seconds: 1);
-      _heartbeat?.cancel();
-      _heartbeat = Timer.periodic(engine.heartbeatInterval, (_) {
-        if (!out.isClosed) {
-          out.add(pb.Envelope(
-            id: const Uuid().v4(),
-            heartbeat: pb.Heartbeat(
-                atMs: Int64(DateTime.now().millisecondsSinceEpoch)),
-          ));
-        }
-      });
     } catch (_) {
       _onClosed();
     }
+  }
+
+  void _startHeartbeat(StreamController<pb.Envelope> out) {
+    _heartbeat?.cancel();
+    _heartbeat = Timer.periodic(engine.heartbeatInterval, (_) {
+      if (_open && !out.isClosed) {
+        out.add(
+          pb.Envelope(
+            id: const Uuid().v4(),
+            heartbeat: pb.Heartbeat(
+              atMs: Int64(DateTime.now().millisecondsSinceEpoch),
+            ),
+          ),
+        );
+      }
+    });
   }
 
   /// 通道关闭清理。幂等。[fatal] 为 true 时(如对端已解绑)不再重连。
@@ -1529,6 +1817,7 @@ class _OutgoingSession {
     if (fatal) _disposed = true;
     final wasOpen = _open;
     _open = false;
+    _connecting = false;
     if (wasOpen) {
       _consecutiveFails = 0; // 曾真正连上过:重新计数
     } else {

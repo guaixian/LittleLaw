@@ -1,7 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'i18n.dart';
-import 'theme/app_theme.dart';
+import 'theme/glass_tokens.dart';
+import 'widgets/glass.dart';
 
 /// 首次使用引导:4 页滑切,看完即不再出现(设置页可重看)。
 class IntroPage extends StatefulWidget {
@@ -54,114 +55,113 @@ class _IntroPageState extends State<IntroPage> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final skin = themeController.skin;
+    final p = GlassPalette.of(context);
     return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: widget.onDone,
-                child: Text(L10n.t('intro.skip')),
-              ),
-            ),
-            Expanded(
-              child: PageView.builder(
-                controller: _controller,
-                itemCount: _pages.length,
-                onPageChanged: (i) => setState(() => _page = i),
-                itemBuilder: (ctx, i) {
-                  final (icon, title, body) = _pages[i];
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 36, vertical: 8),
-                    child: SingleChildScrollView(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight:
-                              (MediaQuery.sizeOf(ctx).height -
+      backgroundColor: Colors.transparent,
+      body: Stack(
+        children: [
+          const Positioned.fill(child: GlassBackground()),
+          SafeArea(
+            child: Column(
+              children: [
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4, right: 8),
+                    child: TextButton(
+                      onPressed: widget.onDone,
+                      child: Text(L10n.t('intro.skip')),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: PageView.builder(
+                    controller: _controller,
+                    itemCount: _pages.length,
+                    onPageChanged: (i) => setState(() => _page = i),
+                    itemBuilder: (ctx, i) {
+                      final (icon, title, body) = _pages[i];
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 28, vertical: 8),
+                        child: SingleChildScrollView(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: (MediaQuery.sizeOf(ctx).height -
                                       MediaQuery.paddingOf(ctx).vertical -
                                       180)
                                   .clamp(0.0, 560.0)
                                   .toDouble(),
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Container(
-                              width: 96,
-                              height: 96,
-                              decoration: BoxDecoration(
-                                gradient: skin.gradient,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color:
-                                        skin.primary.withValues(alpha: 0.35),
-                                    blurRadius: 24,
-                                    offset: const Offset(0, 10),
-                                  ),
-                                ],
-                              ),
-                              child:
-                                  Icon(icon, color: Colors.white, size: 44),
                             ),
-                            const SizedBox(height: 28),
-                            Text(title,
-                                style: const TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.w700)),
-                            const SizedBox(height: 14),
-                            Text(body,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                    fontSize: 14.5,
-                                    height: 1.6,
-                                    color: scheme.onSurfaceVariant)),
-                          ],
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  width: 96,
+                                  height: 96,
+                                  decoration: BoxDecoration(
+                                    gradient: p.accentGradient,
+                                    shape: BoxShape.circle,
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color:
+                                            p.accent.withValues(alpha: 0.35),
+                                        blurRadius: 28,
+                                        offset: const Offset(0, 10),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Icon(icon,
+                                      color: p.onAccent, size: 44),
+                                ),
+                                const SizedBox(height: 28),
+                                Text(title, style: GlassText.title2(p)),
+                                const SizedBox(height: 14),
+                                Text(body,
+                                    textAlign: TextAlign.center,
+                                    style: GlassText.body(p).copyWith(
+                                      color: p.textSecondary,
+                                      height: 1.6,
+                                    )),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (var i = 0; i < _pages.length; i++)
+                      AnimatedContainer(
+                        duration: GlassMotion.tint,
+                        margin: const EdgeInsets.symmetric(horizontal: 4),
+                        width: i == _page ? 22 : 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: i == _page ? p.accent : p.separator,
+                          borderRadius: BorderRadius.circular(4),
                         ),
                       ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 0; i < _pages.length; i++)
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    margin: const EdgeInsets.symmetric(horizontal: 4),
-                    width: i == _page ? 22 : 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: i == _page
-                          ? skin.primary
-                          : scheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      GlassSpace.gutter, GlassSpace.xl, GlassSpace.gutter, GlassSpace.xl),
+                  child: GlassButton(
+                    label: _page == _pages.length - 1
+                        ? L10n.t('intro.start')
+                        : L10n.t('intro.next'),
+                    expand: true,
+                    onPressed: _next,
                   ),
+                ),
               ],
             ),
-            Padding(
-              padding: const EdgeInsets.all(20),
-              child: SizedBox(
-                width: double.infinity,
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14)),
-                  onPressed: _next,
-                  child: Text(_page == _pages.length - 1
-                      ? L10n.t('intro.start')
-                      : L10n.t('intro.next')),
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

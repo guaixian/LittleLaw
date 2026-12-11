@@ -1,11 +1,13 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'hotspot.dart';
+import 'theme/glass_tokens.dart';
 import 'toast.dart';
+import 'widgets/glass.dart';
 
 /// 热点直传页:无共同路由器(户外/会议室)时,一台设备开热点,
 /// 另一台加入,加入后即处于同一局域网,现有引擎自动接管
@@ -85,35 +87,72 @@ class _HotspotPageState extends State<HotspotPage> {
   @override
   Widget build(BuildContext context) {
     final programmatic = HotspotManager.isProgrammaticSupported;
-    return Scaffold(
-      appBar: AppBar(title: const Text('热点直传(无路由器场景)')),
+    final p = GlassPalette.of(context);
+    return GlassScaffold(
+      title: '热点直传',
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.zero,
         children: [
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.wifi_tethering),
-              title: const Text('原理'),
-              subtitle: Text(Platform.isAndroid || Platform.isIOS
-                  ? '一台设备开热点,另一台加入 → 同一局域网 → 引擎自动接管。'
-                    '热点仅组局域网,不消耗任何流量。'
-                  : '任一台设备用系统功能开热点,另一台加入即可。'
-                    '桌面端请使用系统设置中的热点/网络共享功能。'),
+          GlassContainer(
+            margin: const EdgeInsets.fromLTRB(
+                GlassSpace.gutter, GlassSpace.sm, GlassSpace.gutter, 0),
+            padding: const EdgeInsets.all(GlassSpace.lg),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: p.accentTint,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(Icons.wifi_tethering_rounded,
+                      color: p.accent, size: 21),
+                ),
+                const SizedBox(width: GlassSpace.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('没有路由器也能直连', style: GlassText.headline(p)),
+                      const SizedBox(height: 2),
+                      Text(
+                        Platform.isAndroid || Platform.isIOS
+                            ? '一台设备开热点,另一台加入 → 同一局域网 → 引擎自动接管。'
+                              '热点仅组局域网,不消耗任何流量。'
+                            : '任一台设备用系统功能开热点,另一台加入即可。'
+                              '桌面端请使用系统设置中的热点/网络共享功能。',
+                        style: GlassText.caption(p),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
           if (programmatic) ...[
-            FilledButton.icon(
-              onPressed: _busy ? null : _createHotspot,
-              icon: const Icon(Icons.router),
-              label: const Text('创建热点(本机当主机)'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  GlassSpace.gutter, GlassSpace.md, GlassSpace.gutter, 0),
+              child: GlassButton(
+                label: _hotspot == null ? '创建热点(本机当主机)' : '重新创建热点',
+                icon: Icons.router_outlined,
+                expand: true,
+                loading: _busy,
+                onPressed: _busy ? null : _createHotspot,
+              ),
             ),
             if (_hotspot != null) ...[
-              const SizedBox(height: 16),
+              const SizedBox(height: GlassSpace.md),
               Center(
                 child: Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(GlassSpace.md),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(GlassRadius.card),
+                  ),
                   child: QrImageView(
                     data: _hotspot!.wifiQr,
                     size: 220,
@@ -121,15 +160,14 @@ class _HotspotPageState extends State<HotspotPage> {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: GlassSpace.sm),
               Center(
                 child: SelectableText(
                   'SSID: ${_hotspot!.ssid}\n密码: ${_hotspot!.password}',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(fontFamily: 'monospace'),
+                  style: GlassText.mono(p),
                 ),
               ),
-              const SizedBox(height: 8),
               Center(
                 child: TextButton(
                   onPressed: () async {
@@ -146,55 +184,75 @@ class _HotspotPageState extends State<HotspotPage> {
                 ),
               ),
             ],
-            const Divider(height: 32),
-            const Text('加入对方热点(Android 10+):',
-                style: TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _ssidCtrl,
-              decoration: const InputDecoration(
-                  border: OutlineInputBorder(), labelText: 'SSID'),
+            const SectionHeader('加入对方热点(Android 10+)'),
+            GlassGroup(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(GlassSpace.sm),
+                  child: Column(
+                    children: [
+                      GlassTextField(controller: _ssidCtrl, hint: '热点名称(SSID)'),
+                      const SizedBox(height: GlassSpace.sm),
+                      GlassTextField(
+                        controller: _passCtrl,
+                        hint: '热点密码',
+                        obscureText: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _passCtrl,
-              decoration: const InputDecoration(
-                  border: OutlineInputBorder(), labelText: '密码'),
-            ),
-            const SizedBox(height: 8),
-            FilledButton.tonal(
-              onPressed: _busy ? null : _joinHotspot,
-              child: const Text('加入热点'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  GlassSpace.gutter, GlassSpace.md, GlassSpace.gutter, 0),
+              child: GlassButton(
+                label: '加入热点',
+                icon: Icons.login_rounded,
+                kind: GlassButtonKind.secondary,
+                expand: true,
+                loading: _busy,
+                onPressed: _busy ? null : _joinHotspot,
+              ),
             ),
           ] else if (Platform.isIOS) ...[
-            const Card(
-              child: ListTile(
-                leading: Icon(Icons.phone_iphone),
-                title: Text('iOS 操作指引'),
-                subtitle: Text('设置 → 个人热点 → 允许其他人加入;\n'
-                    '另一台设备加入该热点后,回到 LittleLaw 主页即可。\n'
-                    '(iOS 不允许应用程序化创建热点,为系统限制)'),
-              ),
+            GlassGroup(
+              children: [
+                GlassRow(
+                  icon: Icons.phone_iphone_rounded,
+                  title: 'iOS 操作指引',
+                  subtitle: '设置 → 个人热点 → 允许其他人加入;\n'
+                      '另一台设备加入该热点后,回到 LittleLaw 主页即可。\n'
+                      '(iOS 不允许应用程序化创建热点,为系统限制)',
+                  minHeight: 90,
+                ),
+              ],
             ),
           ] else ...[
-            Card(
-              child: ListTile(
-                leading: const Icon(Icons.computer),
-                title: const Text('桌面端操作指引'),
-                subtitle: Text(Platform.isWindows
-                    ? '设置 → 网络和 Internet → 移动热点 → 开启;\n另一台设备加入后回到本页应用即可。'
-                    : Platform.isMacOS
-                        ? '系统设置 → 通用 → 共享 → 互联网共享 → 开启;\n另一台设备加入后回到本应用即可。'
-                        : '使用 nmcli 创建热点:\nnmcli dev wifi hotspot ifname wlan0 ssid LittleLaw password "12345678"'),
-              ),
+            GlassGroup(
+              children: [
+                GlassRow(
+                  icon: Icons.computer_outlined,
+                  title: '桌面端操作指引',
+                  subtitle: Platform.isWindows
+                      ? '设置 → 网络和 Internet → 移动热点 → 开启;\n另一台设备加入后回到本页应用即可。'
+                      : Platform.isMacOS
+                          ? '系统设置 → 通用 → 共享 → 互联网共享 → 开启;\n另一台设备加入后回到本应用即可。'
+                          : '使用 nmcli 创建热点:\nnmcli dev wifi hotspot ifname wlan0 ssid LittleLaw password "12345678"',
+                  minHeight: 90,
+                ),
+              ],
             ),
           ],
-          if (_status.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(_status,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Theme.of(context).colorScheme.primary)),
-          ],
+          if (_status.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  GlassSpace.gutter, GlassSpace.lg, GlassSpace.gutter, 0),
+              child: Text(_status,
+                  textAlign: TextAlign.center,
+                  style: GlassText.body(p).copyWith(color: p.accent)),
+            ),
+          const SizedBox(height: GlassSpace.xxl),
         ],
       ),
     );

@@ -77,9 +77,18 @@ class RendezvousClient {
   void _startMailPolling() {
     _mailPollTimer?.cancel();
     _mailPollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (_up) fetchMailbox();
+      if (!_up) return;
+      // 半开连接看门狗:TCP 已死但 FIN 到不了时,_send 仍"成功",
+      // 信令/邮箱投递会静默蒸发。45s 没收到服务器任何帧即主动判死重连。
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (_lastFrameAt > 0 && now - _lastFrameAt > 45000) {
+        _onClosed();
+        return;
+      }
+      fetchMailbox();
     });
   }
+
   Duration _backoff = const Duration(seconds: 1);
   bool _stopping = false;
 
@@ -91,15 +100,23 @@ class RendezvousClient {
   final _connected = StreamController<bool>.broadcast();
   final _pairAnswers = StreamController<String>.broadcast();
   final _errors = StreamController<String>.broadcast();
+  final _onlinePeers = <String, RendezvousPeerOnline>{};
 
-  Stream<String> get peerOnline => _peerOnline.stream;
+  Stream<String> get peerOnline =>
+      _withSnapshot(_peerOnline.stream, () => _onlinePeers.keys);
 
-  /// 对端上线(含公网端点,如有)。
-  Stream<RendezvousPeerOnline> get peerOnlineEx => _peerOnlineEx.stream;
+  /// 对端上线(含公网端点,如有)。新监听者先收到当前在线快照,
+  /// 避免 WebRtcLinkManager 晚于 hello_ok 挂接时永久错过初始 presence。
+  Stream<RendezvousPeerOnline> get peerOnlineEx =>
+      _withSnapshot(_peerOnlineEx.stream, () => _onlinePeers.values);
   Stream<String> get peerOffline => _peerOffline.stream;
   Stream<RendezvousSignal> get signals => _signals.stream;
   Stream<RendezvousMail> get mail => _mail.stream;
-  Stream<bool> get connectionState => _connected.stream;
+
+  /// 每位新监听者先收到当前值,再收到后续变化;firstWhere 不必赌订阅
+  /// 是否恰好赶在异步 hello_ok 之前。
+  Stream<bool> get connectionState =>
+      _withSnapshot(_connected.stream, () => <bool>[_up]);
 
   /// 经服务器到达的"配对应答"引导包(受邀方一扫即成的推回)。
   Stream<String> get pairAnswers => _pairAnswers.stream;
@@ -122,8 +139,9 @@ class RendezvousClient {
     if (codec == null) throw StateError('unknown peer $toPeerId');
     final aad = _aad(identity.deviceId, toPeerId);
     final packed = await codec.encrypt(
-        utf8.encode(jsonEncode({'kind': 'pair_answer', 'blob': answerBlob})),
-        aad: aad);
+      utf8.encode(jsonEncode({'kind': 'pair_answer', 'blob': answerBlob})),
+      aad: aad,
+    );
     _send({'type': 'signal', 'to': toPeerId, 'data': base64Encode(packed)});
   }
 
@@ -140,8 +158,11 @@ class RendezvousClient {
     String? offerToken,
     Duration timeout = const Duration(seconds: 12),
   }) async {
-    final rc =
-        RendezvousClient(identity: identity, store: store, url: rendezvousUrl);
+    final rc = RendezvousClient(
+      identity: identity,
+      store: store,
+      url: rendezvousUrl,
+    );
     if (offerToken != null) {
       rc.fallbackTokenProvider = () => offerToken;
     }
@@ -181,6 +202,7 @@ class RendezvousClient {
   void _markDown() {
     _mailPollTimer?.cancel();
     _mailPollTimer = null;
+    _onlinePeers.clear(); // 重连后以新的 presence 快照为准,不回放陈旧状态。
     if (_up) {
       _up = false;
       _connected.add(false);
@@ -213,9 +235,10 @@ class RendezvousClient {
   void _scheduleReconnect() {
     if (_stopping || (_reconnectTimer?.isActive ?? false)) return;
     // ±50% 抖动:公共服务器重启时全体客户端不会齐连(thundering herd)。
-    final jitterMs = _backoff.inMilliseconds +
+    final jitterMs =
+        _backoff.inMilliseconds +
         (Random().nextInt(_backoff.inMilliseconds + 1) -
-                _backoff.inMilliseconds ~/ 2);
+            _backoff.inMilliseconds ~/ 2);
     _reconnectTimer = Timer(Duration(milliseconds: jitterMs), () {
       _backoff = _backoff * 2 > const Duration(seconds: 30)
           ? const Duration(seconds: 30)
@@ -232,8 +255,12 @@ class RendezvousClient {
 
   // ------------------------------------------------------------ 消息处理
 
+  /// 最后一次收到服务器任何帧的时刻(ms):用于半开连接看门狗。
+  int _lastFrameAt = 0;
+
   Future<void> _onMessage(dynamic raw) async {
     if (raw is! String) return;
+    _lastFrameAt = DateTime.now().millisecondsSinceEpoch;
     Map<String, dynamic> f;
     try {
       f = jsonDecode(raw) as Map<String, dynamic>;
@@ -245,6 +272,7 @@ class RendezvousClient {
         await _answerChallenge(f['nonce'] as String? ?? '');
       case 'hello_ok':
         _up = true;
+        _lastFrameAt = DateTime.now().millisecondsSinceEpoch;
         _backoff = const Duration(seconds: 1);
         _connected.add(true);
         subscribePeers();
@@ -264,22 +292,30 @@ class RendezvousClient {
             endpoint = (ep == null || ep.isEmpty) ? null : ep;
           }
           if (id.isEmpty) continue;
+          final event = RendezvousPeerOnline(id: id, endpoint: endpoint);
+          _onlinePeers[id] = event;
           _peerOnline.add(id);
-          _peerOnlineEx.add(RendezvousPeerOnline(id: id, endpoint: endpoint));
+          _peerOnlineEx.add(event);
         }
         for (final id in (f['offline'] as List? ?? const []).cast<String>()) {
+          _onlinePeers.remove(id);
           _peerOffline.add(id);
         }
       case 'peer_online':
         final id = f['id'] as String? ?? '';
         final ep = f['endpoint'] as String?;
         if (id.isEmpty) break;
+        final event = RendezvousPeerOnline(
+          id: id,
+          endpoint: (ep == null || ep.isEmpty) ? null : ep,
+        );
+        _onlinePeers[id] = event;
         _peerOnline.add(id);
-        _peerOnlineEx.add(RendezvousPeerOnline(
-            id: id,
-            endpoint: (ep == null || ep.isEmpty) ? null : ep));
+        _peerOnlineEx.add(event);
       case 'peer_offline':
-        _peerOffline.add(f['id'] as String? ?? '');
+        final id = f['id'] as String? ?? '';
+        _onlinePeers.remove(id);
+        _peerOffline.add(id);
       case 'signal':
         await _handleSignal(f);
       case 'mailbox':
@@ -297,7 +333,8 @@ class RendezvousClient {
     final deviceId = identity.deviceId;
     final fingerprint = identity.fingerprint;
     String lenPrefixed(String s) => '${s.length}:$s';
-    final material = 'littlelaw-hello-v1|'
+    final material =
+        'littlelaw-hello-v1|'
         '${lenPrefixed(deviceId)}'
         '${lenPrefixed(fingerprint)}'
         '${lenPrefixed(nonce)}';
@@ -322,11 +359,14 @@ class RendezvousClient {
       ..seed(KeyParameter(Uint8List.fromList(seed)));
     final signer = ECDSASigner();
     signer.init(
-        true,
-        ParametersWithRandom(
-            PrivateKeyParameter<ECPrivateKey>(priv), secureRandom));
-    final sig = signer.generateSignature(Uint8List.fromList(digest32))
-        as ECSignature;
+      true,
+      ParametersWithRandom(
+        PrivateKeyParameter<ECPrivateKey>(priv),
+        secureRandom,
+      ),
+    );
+    final sig =
+        signer.generateSignature(Uint8List.fromList(digest32)) as ECSignature;
     final r = _pad32(sig.r);
     final s = _pad32(sig.s);
     final out = StringBuffer();
@@ -406,11 +446,9 @@ class RendezvousClient {
       for (final codec in codecs) {
         try {
           final plain = await codec.decrypt(base64Decode(data), aad: aad);
-          _mail.add(RendezvousMail(
-            id: id,
-            fromPeerId: from,
-            envelopeBytes: plain,
-          ));
+          _mail.add(
+            RendezvousMail(id: id, fromPeerId: from, envelopeBytes: plain),
+          );
           handled = true;
           break;
         } catch (_) {
@@ -435,8 +473,7 @@ class RendezvousClient {
 
   /// E2E 上下文绑定:sender|recipient 进 AAD,密文被反射/重定向到
   /// 其他上下文时认证失败。
-  List<int> _aad(String from, String to) =>
-      utf8.encode('ll-rc-v1|$from|$to');
+  List<int> _aad(String from, String to) => utf8.encode('ll-rc-v1|$from|$to');
 
   SecureCodec? _codecFor(String peerId) {
     final peer = store.getPeer(peerId);
@@ -460,8 +497,10 @@ class RendezvousClient {
     if (!_up) throw StateError('rendezvous not connected');
     final codec = _codecFor(toPeerId);
     if (codec == null) throw StateError('unknown peer $toPeerId');
-    final packed = await codec.encrypt(utf8.encode(jsonEncode(payload)),
-        aad: _aad(identity.deviceId, toPeerId));
+    final packed = await codec.encrypt(
+      utf8.encode(jsonEncode(payload)),
+      aad: _aad(identity.deviceId, toPeerId),
+    );
     _send({'type': 'signal', 'to': toPeerId, 'data': base64Encode(packed)});
   }
 
@@ -476,8 +515,10 @@ class RendezvousClient {
       }
       final codec = _codecFor(toPeerId);
       if (codec == null) return;
-      final packed = await codec.encrypt(envelopeBytes,
-          aad: _aad(identity.deviceId, toPeerId));
+      final packed = await codec.encrypt(
+        envelopeBytes,
+        aad: _aad(identity.deviceId, toPeerId),
+      );
       _send({
         'type': 'mailbox_push',
         'to': toPeerId,
@@ -516,4 +557,19 @@ class RendezvousClient {
     await _pairAnswers.close();
     await _errors.close();
   }
+}
+
+/// 为广播流补上"每位监听者各自的当前快照",但不把快照误发给已有监听者。
+Stream<T> _withSnapshot<T>(Stream<T> source, Iterable<T> Function() snapshot) {
+  return Stream<T>.multi((listener) {
+    final sub = source.listen(
+      listener.add,
+      onError: listener.addError,
+      onDone: listener.close,
+    );
+    listener.onCancel = sub.cancel;
+    for (final value in List<T>.of(snapshot())) {
+      listener.add(value);
+    }
+  }, isBroadcast: true);
 }

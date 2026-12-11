@@ -80,7 +80,9 @@ class Message {
 
   /// 该类型是否携带文件本体(图片/文件/视频/语音)。
   static bool hasFilePayload(int kind) =>
-      kind == kindImage || kind == kindFile || kind == kindVideo ||
+      kind == kindImage ||
+      kind == kindFile ||
+      kind == kindVideo ||
       kind == kindVoice;
 
   static const fileStateNone = 0;
@@ -125,7 +127,12 @@ class Message {
 
 /// 本端产生的变更操作(同步协议核心)。append-only,对端 ACK 后压缩。
 class Op {
-  Op({required this.seq, required this.peerId, required this.type, required this.payload});
+  Op({
+    required this.seq,
+    required this.peerId,
+    required this.type,
+    required this.payload,
+  });
 
   static const typeMsg = 'msg';
   static const typeDelete = 'delete';
@@ -275,7 +282,9 @@ class Store {
         device_id TEXT PRIMARY KEY,
         cert_fingerprint TEXT NOT NULL,
         token TEXT NOT NULL,
-        created_ms INTEGER NOT NULL
+        created_ms INTEGER NOT NULL,
+        host TEXT,
+        port INTEGER
       );
       CREATE TABLE IF NOT EXISTS lamport_watermarks (
         conv_id TEXT PRIMARY KEY,
@@ -293,11 +302,12 @@ class Store {
     try {
       final cols = <String, Set<String>>{};
       Set<String> colsOf(String table) => cols.putIfAbsent(
-          table,
-          () => _db
-              .select('PRAGMA table_info($table)')
-              .map((r) => r['name'] as String)
-              .toSet());
+        table,
+        () => _db
+            .select('PRAGMA table_info($table)')
+            .map((r) => r['name'] as String)
+            .toSet(),
+      );
       void addCol(String table, String ddl, String col) {
         if (!colsOf(table).contains(col)) {
           _db.execute(ddl);
@@ -305,34 +315,66 @@ class Store {
         }
       }
 
-      addCol('messages', 'ALTER TABLE messages ADD COLUMN file_sha256 TEXT',
-          'file_sha256');
-      addCol('peers',
-          "ALTER TABLE peers ADD COLUMN device_model TEXT NOT NULL DEFAULT ''",
-          'device_model');
-      addCol('peers',
-          'ALTER TABLE peers ADD COLUMN is_self INTEGER NOT NULL DEFAULT 0',
-          'is_self');
-      addCol('messages',
-          'ALTER TABLE messages ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0',
-          'duration_ms');
-      addCol('messages',
-          'ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0',
-          'read');
-      addCol('messages',
-          "ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '{}'",
-          'reactions');
-      addCol('messages',
-          'ALTER TABLE messages ADD COLUMN send_state INTEGER NOT NULL DEFAULT 0',
-          'send_state');
-      addCol('ops',
-          'ALTER TABLE ops ADD COLUMN created_ms INTEGER NOT NULL DEFAULT 0',
-          'created_ms');
+      addCol(
+        'messages',
+        'ALTER TABLE messages ADD COLUMN file_sha256 TEXT',
+        'file_sha256',
+      );
+      addCol(
+        'peers',
+        "ALTER TABLE peers ADD COLUMN device_model TEXT NOT NULL DEFAULT ''",
+        'device_model',
+      );
+      addCol(
+        'peers',
+        'ALTER TABLE peers ADD COLUMN is_self INTEGER NOT NULL DEFAULT 0',
+        'is_self',
+      );
+      addCol(
+        'messages',
+        'ALTER TABLE messages ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0',
+        'duration_ms',
+      );
+      addCol(
+        'messages',
+        'ALTER TABLE messages ADD COLUMN read INTEGER NOT NULL DEFAULT 0',
+        'read',
+      );
+      addCol(
+        'messages',
+        "ALTER TABLE messages ADD COLUMN reactions TEXT NOT NULL DEFAULT '{}'",
+        'reactions',
+      );
+      addCol(
+        'messages',
+        'ALTER TABLE messages ADD COLUMN send_state INTEGER NOT NULL DEFAULT 0',
+        'send_state',
+      );
+      addCol(
+        'ops',
+        'ALTER TABLE ops ADD COLUMN created_ms INTEGER NOT NULL DEFAULT 0',
+        'created_ms',
+      );
+      // 解绑出箱补地址:对端离线时解绑,重连后才能主动拨回去补发通知。
+      addCol(
+        'unpair_outbox',
+        'ALTER TABLE unpair_outbox ADD COLUMN host TEXT',
+        'host',
+      );
+      addCol(
+        'unpair_outbox',
+        'ALTER TABLE unpair_outbox ADD COLUMN port INTEGER',
+        'port',
+      );
       // per-peer 序号列:连续游标协议要求每个对端的 op 序号独立连续,
       // 全局 rowid 会让对端只看到全局序号的子集(天然空洞)。
       if (!colsOf('ops').contains('pseq')) {
-        _db.execute('ALTER TABLE ops ADD COLUMN pseq INTEGER NOT NULL DEFAULT 0');
-        final rows = _db.select('SELECT seq, peer_id FROM ops ORDER BY seq ASC');
+        _db.execute(
+          'ALTER TABLE ops ADD COLUMN pseq INTEGER NOT NULL DEFAULT 0',
+        );
+        final rows = _db.select(
+          'SELECT seq, peer_id FROM ops ORDER BY seq ASC',
+        );
         final counters = <String, int>{};
         final stmt = _db.prepare('UPDATE ops SET pseq=? WHERE seq=?');
         for (final r in rows) {
@@ -347,29 +389,41 @@ class Store {
       // 序号(离线消息拿到小号,对端游标已越过 → 永不重放),必须持久单调。
       if (!colsOf('peers').contains('next_op_seq')) {
         _db.execute(
-            'ALTER TABLE peers ADD COLUMN next_op_seq INTEGER NOT NULL DEFAULT 0');
+          'ALTER TABLE peers ADD COLUMN next_op_seq INTEGER NOT NULL DEFAULT 0',
+        );
         // 初始化为各 peer 当前最大 pseq(老库回填)。
         final rows = _db.select(
-            'SELECT peer_id, MAX(pseq) AS m FROM ops GROUP BY peer_id');
+          'SELECT peer_id, MAX(pseq) AS m FROM ops GROUP BY peer_id',
+        );
         for (final r in rows) {
-          _db.execute('UPDATE peers SET next_op_seq=? WHERE device_id=?',
-              [r['m'] as int, r['peer_id']]);
+          _db.execute('UPDATE peers SET next_op_seq=? WHERE device_id=?', [
+            r['m'] as int,
+            r['peer_id'],
+          ]);
         }
       }
-      addCol('peers', "ALTER TABLE peers ADD COLUMN cert_der TEXT NOT NULL DEFAULT ''",
-          'cert_der');
-      addCol('peers',
-          'ALTER TABLE peers ADD COLUMN pending_unpair INTEGER NOT NULL DEFAULT 0',
-          'pending_unpair');
+      addCol(
+        'peers',
+        "ALTER TABLE peers ADD COLUMN cert_der TEXT NOT NULL DEFAULT ''",
+        'cert_der',
+      );
+      addCol(
+        'peers',
+        'ALTER TABLE peers ADD COLUMN pending_unpair INTEGER NOT NULL DEFAULT 0',
+        'pending_unpair',
+      );
       // ops (peer_id, pseq) 唯一:先清掉历史重复行再建唯一索引。
       _db.execute(
-          'DELETE FROM ops WHERE seq NOT IN (SELECT MAX(seq) FROM ops GROUP BY peer_id, pseq)');
+        'DELETE FROM ops WHERE seq NOT IN (SELECT MAX(seq) FROM ops GROUP BY peer_id, pseq)',
+      );
       _db.execute(
-          'CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_peer_pseq ON ops(peer_id, pseq)');
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_peer_pseq ON ops(peer_id, pseq)',
+      );
       // 墓碑过期清理(与 deleteOpTtlMs 同生命周期:超过该窗口的对端
       // 反正收不到删除通知了,迟到的重复投递不会再发生)。
-      _db.execute('DELETE FROM deleted_msgs WHERE at_ms < ?',
-          [DateTime.now().millisecondsSinceEpoch - deleteOpTtlMs]);
+      _db.execute('DELETE FROM deleted_msgs WHERE at_ms < ?', [
+        DateTime.now().millisecondsSinceEpoch - deleteOpTtlMs,
+      ]);
       _db.execute('COMMIT');
     } catch (_) {
       _db.execute('ROLLBACK');
@@ -400,9 +454,19 @@ class Store {
            is_self=CASE WHEN excluded.is_self=1 THEN 1 ELSE peers.is_self END,
            cert_der=CASE WHEN excluded.cert_der='' THEN peers.cert_der ELSE excluded.cert_der END''',
       [
-        p.deviceId, p.deviceName, p.platform, p.certFingerprint, p.token,
-        p.deviceModel, p.isSelfDevice ? 1 : 0, p.lastHost, p.lastPort,
-        p.pairedAtMs, p.lastSeenMs, p.myAppliedSeq, p.peerAppliedSeq,
+        p.deviceId,
+        p.deviceName,
+        p.platform,
+        p.certFingerprint,
+        p.token,
+        p.deviceModel,
+        p.isSelfDevice ? 1 : 0,
+        p.lastHost,
+        p.lastPort,
+        p.pairedAtMs,
+        p.lastSeenMs,
+        p.myAppliedSeq,
+        p.peerAppliedSeq,
         p.certDerBase64,
       ],
     );
@@ -410,22 +474,29 @@ class Store {
 
   /// 标记/取消"我的设备"(只改标记,不动信任关系)。
   void setSelfDevice(String deviceId, bool isSelf) {
-    _db.execute('UPDATE peers SET is_self=? WHERE device_id=?',
-        [isSelf ? 1 : 0, deviceId]);
+    _db.execute('UPDATE peers SET is_self=? WHERE device_id=?', [
+      isSelf ? 1 : 0,
+      deviceId,
+    ]);
   }
 
   /// 全部"我的设备"。
-  List<Peer> selfPeers() =>
-      _db.select('SELECT * FROM peers WHERE is_self=1').map(_peerFromRow).toList();
+  List<Peer> selfPeers() => _db
+      .select('SELECT * FROM peers WHERE is_self=1')
+      .map(_peerFromRow)
+      .toList();
 
   bool isSelfDevice(String deviceId) {
-    final rows = _db.select(
-        'SELECT is_self FROM peers WHERE device_id=?', [deviceId]);
+    final rows = _db.select('SELECT is_self FROM peers WHERE device_id=?', [
+      deviceId,
+    ]);
     return rows.isNotEmpty && (rows.first['is_self'] as int) == 1;
   }
 
   Peer? getPeer(String deviceId) {
-    final rows = _db.select('SELECT * FROM peers WHERE device_id=?', [deviceId]);
+    final rows = _db.select('SELECT * FROM peers WHERE device_id=?', [
+      deviceId,
+    ]);
     return rows.isEmpty ? null : _peerFromRow(rows.first);
   }
 
@@ -446,36 +517,42 @@ class Store {
   /// 对端资料同步里的名称更新(仅展示名,不动信任关系)。
   void updatePeerName(String deviceId, String name) {
     if (name.isEmpty) return;
-    _db.execute('UPDATE peers SET device_name=? WHERE device_id=?',
-        [name, deviceId]);
+    _db.execute('UPDATE peers SET device_name=? WHERE device_id=?', [
+      name,
+      deviceId,
+    ]);
   }
 
   void setMyAppliedSeq(String deviceId, int seq) {
-    _db.execute('UPDATE peers SET my_applied_seq=? WHERE device_id=?',
-        [seq, deviceId]);
+    _db.execute('UPDATE peers SET my_applied_seq=? WHERE device_id=?', [
+      seq,
+      deviceId,
+    ]);
   }
 
   void setPeerAppliedSeq(String deviceId, int seq) {
-    _db.execute(
-        'UPDATE peers SET peer_applied_seq=? WHERE device_id=?', [seq, deviceId]);
+    _db.execute('UPDATE peers SET peer_applied_seq=? WHERE device_id=?', [
+      seq,
+      deviceId,
+    ]);
   }
 
   Peer _peerFromRow(Row r) => Peer(
-        deviceId: r['device_id'] as String,
-        deviceName: r['device_name'] as String,
-        platform: r['platform'] as String,
-        certFingerprint: r['cert_fingerprint'] as String,
-        token: r['token'] as String,
-        deviceModel: (r['device_model'] as String?) ?? '',
-        isSelfDevice: (r['is_self'] as int? ?? 0) == 1,
-        lastHost: r['last_host'] as String?,
-        lastPort: (r['last_port'] as int?),
-        pairedAtMs: r['paired_at_ms'] as int,
-        lastSeenMs: r['last_seen_ms'] as int?,
-        myAppliedSeq: r['my_applied_seq'] as int,
-        peerAppliedSeq: r['peer_applied_seq'] as int,
-        certDerBase64: (r['cert_der'] as String?) ?? '',
-      );
+    deviceId: r['device_id'] as String,
+    deviceName: r['device_name'] as String,
+    platform: r['platform'] as String,
+    certFingerprint: r['cert_fingerprint'] as String,
+    token: r['token'] as String,
+    deviceModel: (r['device_model'] as String?) ?? '',
+    isSelfDevice: (r['is_self'] as int? ?? 0) == 1,
+    lastHost: r['last_host'] as String?,
+    lastPort: (r['last_port'] as int?),
+    pairedAtMs: r['paired_at_ms'] as int,
+    lastSeenMs: r['last_seen_ms'] as int?,
+    myAppliedSeq: r['my_applied_seq'] as int,
+    peerAppliedSeq: r['peer_applied_seq'] as int,
+    certDerBase64: (r['cert_der'] as String?) ?? '',
+  );
 
   // ---------------------------------------------------------- conversations
 
@@ -494,7 +571,9 @@ class Store {
   /// INSERT OR IGNORE 会把已删除的消息重新插回来。
   bool insertMessage(Message m) {
     final tomb = _db.select(
-        'SELECT 1 FROM deleted_msgs WHERE msg_id=? LIMIT 1', [m.msgId]);
+      'SELECT 1 FROM deleted_msgs WHERE msg_id=? LIMIT 1',
+      [m.msgId],
+    );
     if (tomb.isNotEmpty) return false;
     _db.execute(
       '''INSERT OR IGNORE INTO messages
@@ -503,34 +582,75 @@ class Store {
             duration_ms, read, reactions, send_state)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
       [
-        m.msgId, m.convId, m.senderId, m.lamport, m.createdAtMs, m.kind,
-        m.text, m.fileId, m.fileName, m.fileSize, m.fileSha256,
-        m.filePath, m.fileState, m.durationMs, m.read ? 1 : 0,
-        jsonEncode(m.reactions), m.sendState,
+        m.msgId,
+        m.convId,
+        m.senderId,
+        m.lamport,
+        m.createdAtMs,
+        m.kind,
+        m.text,
+        m.fileId,
+        m.fileName,
+        m.fileSize,
+        m.fileSha256,
+        m.filePath,
+        m.fileState,
+        m.durationMs,
+        m.read ? 1 : 0,
+        jsonEncode(m.reactions),
+        m.sendState,
       ],
     );
     return _db.updatedRows > 0;
   }
 
   Message? getMessage(String msgId) {
-    final rows =
-        _db.select('SELECT * FROM messages WHERE msg_id=?', [msgId]);
+    final rows = _db.select('SELECT * FROM messages WHERE msg_id=?', [msgId]);
     return rows.isEmpty ? null : _messageFromRow(rows.first);
   }
 
-  /// 消息列表排序:lamport 为主(因果一致);lamport 并列(双方各自
-  /// 独立分配,因果上本就并发)按 created_at_ms 决胜,再按 msg_id 兜底
-  /// ——纯 msg_id(随机 UUID)决胜会让"自己刚发的消息"在对端同号
-  /// 消息到达后跳到上面(发送顺序错乱)。
-  List<Message> listMessages(String convId, {int limit = 200, int? beforeLamport}) {
-    const orderDesc = 'ORDER BY lamport DESC, created_at_ms DESC, msg_id DESC';
-    final rows = beforeLamport == null
-        ? _db.select(
-            'SELECT * FROM messages WHERE conv_id=? $orderDesc LIMIT ?',
-            [convId, limit])
-        : _db.select(
-            'SELECT * FROM messages WHERE conv_id=? AND lamport<? $orderDesc LIMIT ?',
-            [convId, beforeLamport, limit]);
+  /// 消息列表使用全字段稳定游标。Lamport 保证因果顺序，created_at_ms
+  /// 与 msg_id 只为并发消息决胜；三个值必须一起参与分页，否则同一
+  /// Lamport 的消息会在翻页时漏掉，重开会话后看起来像历史被重排。
+  static const _messageOrderDesc =
+      'ORDER BY lamport DESC, created_at_ms DESC, msg_id DESC';
+
+  List<Message> listMessages(
+    String convId, {
+    int limit = 200,
+    int? beforeLamport,
+    Message? beforeMessage,
+  }) {
+    final ResultSet rows;
+    if (beforeMessage != null) {
+      rows = _db.select(
+        'SELECT * FROM messages WHERE conv_id=? AND '
+        '(lamport<? OR (lamport=? AND '
+        '(created_at_ms<? OR (created_at_ms=? AND msg_id<?)))) '
+        '$_messageOrderDesc LIMIT ?',
+        [
+          convId,
+          beforeMessage.lamport,
+          beforeMessage.lamport,
+          beforeMessage.createdAtMs,
+          beforeMessage.createdAtMs,
+          beforeMessage.msgId,
+          limit,
+        ],
+      );
+    } else if (beforeLamport != null) {
+      // 兼容旧调用方；新 UI 必须传 beforeMessage，避免同号消息漏页。
+      rows = _db.select(
+        'SELECT * FROM messages WHERE conv_id=? AND lamport<? '
+        '$_messageOrderDesc LIMIT ?',
+        [convId, beforeLamport, limit],
+      );
+    } else {
+      rows = _db.select(
+        'SELECT * FROM messages WHERE conv_id=? $_messageOrderDesc LIMIT ?',
+        [convId, limit],
+      );
+    }
     return rows.map(_messageFromRow).toList().reversed.toList();
   }
 
@@ -545,7 +665,8 @@ class Store {
           [convId, ...batch],
         );
         final stmt = _db.prepare(
-            'INSERT OR REPLACE INTO deleted_msgs (msg_id, at_ms) VALUES (?,?)');
+          'INSERT OR REPLACE INTO deleted_msgs (msg_id, at_ms) VALUES (?,?)',
+        );
         for (final id in batch) {
           stmt.execute([id, now]);
         }
@@ -566,7 +687,8 @@ class Store {
           .toList();
       _db.execute('DELETE FROM messages WHERE conv_id=?', [convId]);
       final stmt = _db.prepare(
-          'INSERT OR REPLACE INTO deleted_msgs (msg_id, at_ms) VALUES (?,?)');
+        'INSERT OR REPLACE INTO deleted_msgs (msg_id, at_ms) VALUES (?,?)',
+      );
       for (final id in ids) {
         stmt.execute([id, now]);
       }
@@ -577,33 +699,69 @@ class Store {
     });
   }
 
-  /// 彻底删除会话(消息 + 会话行 + 该会话墓碑;墓碑"清除"按钮用)。
-  void deleteConversation(String convId) {
-    _db.execute('DELETE FROM messages WHERE conv_id=?', [convId]);
-    _db.execute('DELETE FROM conversations WHERE conv_id=?', [convId]);
-    _db.execute('DELETE FROM lamport_watermarks WHERE conv_id=?', [convId]);
+  /// 彻底删除会话并返回被删消息，供上层安全清理其收件附件。
+  /// [purgeTombstones] 仅用于解除配对：该会话的重投防护也随本地数据归零。
+  List<Message> deleteConversation(
+    String convId, {
+    bool purgeTombstones = false,
+  }) {
+    final removed = _db
+        .select('SELECT * FROM messages WHERE conv_id=?', [convId])
+        .map(_messageFromRow)
+        .toList(growable: false);
+    _tx(() {
+      _db.execute('DELETE FROM messages WHERE conv_id=?', [convId]);
+      _db.execute('DELETE FROM conversations WHERE conv_id=?', [convId]);
+      _db.execute('DELETE FROM lamport_watermarks WHERE conv_id=?', [convId]);
+      if (purgeTombstones && removed.isNotEmpty) {
+        final stmt = _db.prepare('DELETE FROM deleted_msgs WHERE msg_id=?');
+        for (final message in removed) {
+          stmt.execute([message.msgId]);
+        }
+        stmt.close();
+      }
+    });
+    return removed;
   }
 
   /// 清除会话内的解绑墓碑系统消息:重新配对成功时调用——旧墓碑
   /// "已与 X 解除配对…"残留会在新会话顶部冒出,误导用户。
   void purgeTombstones(String convId) {
-    _db.execute('DELETE FROM messages WHERE conv_id=? AND kind=?',
-        [convId, Message.kindSystem]);
+    _db.execute('DELETE FROM messages WHERE conv_id=? AND kind=?', [
+      convId,
+      Message.kindSystem,
+    ]);
   }
 
   void updateFileState(String msgId, int state, {String? filePath}) {
     if (filePath != null) {
-      _db.execute('UPDATE messages SET file_state=?, file_path=? WHERE msg_id=?',
-          [state, filePath, msgId]);
-    } else {
       _db.execute(
-          'UPDATE messages SET file_state=? WHERE msg_id=?', [state, msgId]);
+        'UPDATE messages SET file_state=?, file_path=? WHERE msg_id=?',
+        [state, filePath, msgId],
+      );
+    } else {
+      _db.execute('UPDATE messages SET file_state=? WHERE msg_id=?', [
+        state,
+        msgId,
+      ]);
     }
   }
 
+  /// 按文件接收状态取消息(启动恢复:进程被杀时残留的 transferring)。
+  List<Message> messagesWithFileState(int state) {
+    final rows = _db.select(
+      'SELECT * FROM messages WHERE file_state=? '
+      "AND file_id IS NOT NULL AND file_id<>'' ORDER BY created_at_ms ASC",
+      [state],
+    );
+    return rows.map(_messageFromRow).toList();
+  }
+
   void setSendState(String msgId, int state) {
-    _db.execute('UPDATE messages SET send_state=? WHERE msg_id=?',
-        [state, msgId]);
+    _db.execute('UPDATE messages SET send_state=? WHERE msg_id=?', [
+      state,
+      msgId,
+    ]);
   }
 
   /// 会话内下一条消息的 Lamport 时钟值。
@@ -616,47 +774,77 @@ class Store {
   int nextLamport(String convId) {
     return _tx(() {
       final maxRows = _db.select(
-          'SELECT COALESCE(MAX(lamport), 0) AS m FROM messages WHERE conv_id=?',
-          [convId]);
+        'SELECT COALESCE(MAX(lamport), 0) AS m FROM messages WHERE conv_id=?',
+        [convId],
+      );
       var next = (maxRows.first['m'] as int) + 1;
       final rows = _db.select(
-          'SELECT next FROM lamport_watermarks WHERE conv_id=?', [convId]);
+        'SELECT next FROM lamport_watermarks WHERE conv_id=?',
+        [convId],
+      );
       if (rows.isNotEmpty) {
         final w = rows.first['next'] as int;
         if (w > next) next = w;
       }
       if (rows.isEmpty) {
         _db.execute(
-            'INSERT INTO lamport_watermarks (conv_id, next) VALUES (?,?)',
-            [convId, next + 1]);
+          'INSERT INTO lamport_watermarks (conv_id, next) VALUES (?,?)',
+          [convId, next + 1],
+        );
       } else {
-        _db.execute(
-            'UPDATE lamport_watermarks SET next=? WHERE conv_id=?',
-            [next + 1, convId]);
+        _db.execute('UPDATE lamport_watermarks SET next=? WHERE conv_id=?', [
+          next + 1,
+          convId,
+        ]);
       }
       return next;
     });
   }
 
-  Message _messageFromRow(Row r) => Message(
-        msgId: r['msg_id'] as String,
-        convId: r['conv_id'] as String,
-        senderId: r['sender_id'] as String,
-        lamport: r['lamport'] as int,
-        createdAtMs: r['created_at_ms'] as int,
-        kind: r['kind'] as int,
-        text: r['text'] as String,
-        fileId: r['file_id'] as String?,
-        fileName: r['file_name'] as String?,
-        fileSize: r['file_size'] as int?,
-        fileSha256: r['file_sha256'] as String?,
-        filePath: r['file_path'] as String?,
-        fileState: r['file_state'] as int,
-        durationMs: (r['duration_ms'] as int? ?? 0),
-        read: ((r['read'] as int? ?? 0) == 1),
-        reactions: _decodeReactions(r['reactions'] as String?),
-        sendState: (r['send_state'] as int? ?? 0),
+  /// 接收消息时推进持久 Lamport 水位。不能只靠 MAX(messages.lamport)：
+  /// 高位消息之后若被删除/会话被清空，下一条本机消息会拿到旧号并插进
+  /// 历史中间；重启后这种偏差尤其明显。
+  void observeLamport(String convId, int receivedLamport) {
+    if (receivedLamport < 0) return;
+    _tx(() {
+      final rows = _db.select(
+        'SELECT next FROM lamport_watermarks WHERE conv_id=?',
+        [convId],
       );
+      final next = receivedLamport + 1;
+      if (rows.isEmpty) {
+        _db.execute(
+          'INSERT INTO lamport_watermarks (conv_id, next) VALUES (?,?)',
+          [convId, next],
+        );
+      } else if ((rows.first['next'] as int) < next) {
+        _db.execute('UPDATE lamport_watermarks SET next=? WHERE conv_id=?', [
+          next,
+          convId,
+        ]);
+      }
+    });
+  }
+
+  Message _messageFromRow(Row r) => Message(
+    msgId: r['msg_id'] as String,
+    convId: r['conv_id'] as String,
+    senderId: r['sender_id'] as String,
+    lamport: r['lamport'] as int,
+    createdAtMs: r['created_at_ms'] as int,
+    kind: r['kind'] as int,
+    text: r['text'] as String,
+    fileId: r['file_id'] as String?,
+    fileName: r['file_name'] as String?,
+    fileSize: r['file_size'] as int?,
+    fileSha256: r['file_sha256'] as String?,
+    filePath: r['file_path'] as String?,
+    fileState: r['file_state'] as int,
+    durationMs: (r['duration_ms'] as int? ?? 0),
+    read: ((r['read'] as int? ?? 0) == 1),
+    reactions: _decodeReactions(r['reactions'] as String?),
+    sendState: (r['send_state'] as int? ?? 0),
+  );
 
   static Map<String, String> _decodeReactions(String? raw) {
     if (raw == null || raw.isEmpty) return {};
@@ -674,8 +862,9 @@ class Store {
   /// 会话内未回执的入向消息 ID(发送已读回执的依据)。
   List<String> unreadIncoming(String convId, String myDeviceId) => _db
       .select(
-          'SELECT msg_id FROM messages WHERE conv_id=? AND sender_id<>? AND read=0',
-          [convId, myDeviceId])
+        'SELECT msg_id FROM messages WHERE conv_id=? AND sender_id<>? AND read=0',
+        [convId, myDeviceId],
+      )
       .map((r) => r['msg_id'] as String)
       .toList();
 
@@ -703,8 +892,7 @@ class Store {
     var updated = 0;
     for (final batch in _chunks(msgIds, 500)) {
       final marks = List.filled(batch.length, '?').join(',');
-      _db.execute(
-          'UPDATE messages SET read=1 WHERE msg_id IN ($marks)', batch);
+      _db.execute('UPDATE messages SET read=1 WHERE msg_id IN ($marks)', batch);
       updated += _db.updatedRows;
     }
     return updated;
@@ -712,8 +900,9 @@ class Store {
 
   /// 增量更新表情回复(JSON 合并,单设备单 emoji)。
   void updateReaction(String msgId, String deviceId, String emoji) {
-    final rows = _db
-        .select('SELECT reactions FROM messages WHERE msg_id=?', [msgId]);
+    final rows = _db.select('SELECT reactions FROM messages WHERE msg_id=?', [
+      msgId,
+    ]);
     if (rows.isEmpty) return;
     final map = _decodeReactions(rows.first['reactions'] as String?);
     if (emoji.isEmpty) {
@@ -722,22 +911,28 @@ class Store {
       if (map[deviceId] == emoji) return; // 幂等
       map[deviceId] = emoji;
     }
-    _db.execute('UPDATE messages SET reactions=? WHERE msg_id=?',
-        [jsonEncode(map), msgId]);
+    _db.execute('UPDATE messages SET reactions=? WHERE msg_id=?', [
+      jsonEncode(map),
+      msgId,
+    ]);
   }
 
   /// 全库消息搜索(文本 + 文件名 LIKE,已转义)。
   List<Message> searchMessages(String query, {int limit = 200}) {
     final q = query.trim();
     if (q.isEmpty) return const [];
-    final esc = q.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_');
+    final esc = q
+        .replaceAll(r'\', r'\\')
+        .replaceAll('%', r'\%')
+        .replaceAll('_', r'\_');
     final like = '%$esc%';
     return _db
         .select(
-            r"""SELECT * FROM messages
+          r"""SELECT * FROM messages
                 WHERE text LIKE ? ESCAPE '\' OR file_name LIKE ? ESCAPE '\'
                 ORDER BY created_at_ms DESC LIMIT ?""",
-            [like, like, limit])
+          [like, like, limit],
+        )
         .map(_messageFromRow)
         .toList();
   }
@@ -748,7 +943,8 @@ class Store {
         ? _db.select('SELECT * FROM messages WHERE file_id=? LIMIT 1', [fileId])
         : _db.select(
             'SELECT * FROM messages WHERE file_id=? AND sender_id=? LIMIT 1',
-            [fileId, senderId]);
+            [fileId, senderId],
+          );
     return rows.isEmpty ? null : _messageFromRow(rows.first);
   }
 
@@ -763,20 +959,25 @@ class Store {
     ''');
     final unread = <String, int>{};
     for (final r in _db.select(
-        'SELECT conv_id, COUNT(*) AS c FROM messages '
-        'WHERE sender_id<>? AND read=0 GROUP BY conv_id',
-        [myDeviceId])) {
+      'SELECT conv_id, COUNT(*) AS c FROM messages '
+      'WHERE sender_id<>? AND read=0 GROUP BY conv_id',
+      [myDeviceId],
+    )) {
       unread[r['conv_id'] as String] = r['c'] as int;
     }
-    final out = rows.map((r) => ConvSummary(
-          convId: r['conv_id'] as String,
-          kind: r['kind'] as int,
-          text: r['text'] as String,
-          fileName: r['file_name'] as String?,
-          atMs: r['created_at_ms'] as int,
-          senderId: r['sender_id'] as String,
-          unread: unread[r['conv_id'] as String] ?? 0,
-        )).toList();
+    final out = rows
+        .map(
+          (r) => ConvSummary(
+            convId: r['conv_id'] as String,
+            kind: r['kind'] as int,
+            text: r['text'] as String,
+            fileName: r['file_name'] as String?,
+            atMs: r['created_at_ms'] as int,
+            senderId: r['sender_id'] as String,
+            unread: unread[r['conv_id'] as String] ?? 0,
+          ),
+        )
+        .toList();
     out.sort((a, b) => b.atMs.compareTo(a.atMs));
     return out;
   }
@@ -792,17 +993,21 @@ class Store {
   int appendOp(String peerId, String type, Uint8List payload) {
     return _tx(() {
       _db.execute(
-          'UPDATE peers SET next_op_seq = next_op_seq + 1 WHERE device_id=?',
-          [peerId]);
-      final rows = _db
-          .select('SELECT next_op_seq AS n FROM peers WHERE device_id=?', [peerId]);
+        'UPDATE peers SET next_op_seq = next_op_seq + 1 WHERE device_id=?',
+        [peerId],
+      );
+      final rows = _db.select(
+        'SELECT next_op_seq AS n FROM peers WHERE device_id=?',
+        [peerId],
+      );
       if (rows.isEmpty) {
         throw StateError('appendOp: peer $peerId not in peers table');
       }
       final seq = rows.first['n'] as int;
       _db.execute(
-          'INSERT INTO ops (peer_id, pseq, type, payload, created_ms) VALUES (?,?,?,?,?)',
-          [peerId, seq, type, payload, DateTime.now().millisecondsSinceEpoch]);
+        'INSERT INTO ops (peer_id, pseq, type, payload, created_ms) VALUES (?,?,?,?,?)',
+        [peerId, seq, type, payload, DateTime.now().millisecondsSinceEpoch],
+      );
       return seq;
     });
   }
@@ -815,8 +1020,9 @@ class Store {
   List<Op> opsSince(String peerId, int seq) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final rows = _db.select(
-        'SELECT * FROM ops WHERE peer_id=? AND pseq>? ORDER BY pseq ASC',
-        [peerId, seq]);
+      'SELECT * FROM ops WHERE peer_id=? AND pseq>? ORDER BY pseq ASC',
+      [peerId, seq],
+    );
     final out = <Op>[];
     for (final r in rows) {
       final type = r['type'] as String;
@@ -825,28 +1031,34 @@ class Store {
           created > 0 &&
           now - created > deleteOpTtlMs) {
         // 过期墓碑:不再补发内容,但保留序号占位推进对端游标。
-        out.add(Op(
-          seq: r['pseq'] as int,
-          peerId: peerId,
-          type: Op.typeNoop,
-          payload: Uint8List(0),
-        ));
+        out.add(
+          Op(
+            seq: r['pseq'] as int,
+            peerId: peerId,
+            type: Op.typeNoop,
+            payload: Uint8List(0),
+          ),
+        );
         continue;
       }
-      out.add(Op(
-        seq: r['pseq'] as int,
-        peerId: r['peer_id'] as String,
-        type: type,
-        payload: r['payload'] as Uint8List,
-      ));
+      out.add(
+        Op(
+          seq: r['pseq'] as int,
+          peerId: r['peer_id'] as String,
+          type: type,
+          payload: r['payload'] as Uint8List,
+        ),
+      );
     }
     return out;
   }
 
   /// 对端已 ACK 的 op 压缩清理。
   void compactOps(String peerId, int ackedSeq) {
-    _db.execute('DELETE FROM ops WHERE peer_id=? AND pseq<=?',
-        [peerId, ackedSeq]);
+    _db.execute('DELETE FROM ops WHERE peer_id=? AND pseq<=?', [
+      peerId,
+      ackedSeq,
+    ]);
   }
 
   // ---------------------------------------------------------------- groups
@@ -855,13 +1067,15 @@ class Store {
     // 三步写在同一事务:崩溃窗口"群存在但成员为空"会让群消息静默不扇出。
     _tx(() {
       _db.execute(
-          'INSERT OR REPLACE INTO groups (group_id, name, created_at_ms) VALUES (?,?,?)',
-          [g.id, g.name, g.createdAtMs]);
+        'INSERT OR REPLACE INTO groups (group_id, name, created_at_ms) VALUES (?,?,?)',
+        [g.id, g.name, g.createdAtMs],
+      );
       _db.execute('DELETE FROM group_members WHERE group_id=?', [g.id]);
       for (final m in g.memberIds) {
         _db.execute(
-            'INSERT OR IGNORE INTO group_members (group_id, device_id) VALUES (?,?)',
-            [g.id, m]);
+          'INSERT OR IGNORE INTO group_members (group_id, device_id) VALUES (?,?)',
+          [g.id, m],
+        );
       }
     });
   }
@@ -887,7 +1101,9 @@ class Store {
     final rows = _db.select('SELECT * FROM groups WHERE group_id=?', [groupId]);
     if (rows.isEmpty) return null;
     final members = _db
-        .select('SELECT device_id FROM group_members WHERE group_id=?', [groupId])
+        .select('SELECT device_id FROM group_members WHERE group_id=?', [
+          groupId,
+        ])
         .map((m) => m['device_id'] as String)
         .toList();
     final r = rows.first;
@@ -950,24 +1166,46 @@ class Store {
   /// 排一条"待送达的解绑通知"(对端离线时入箱,链路恢复时补发)。
   void queueUnpairNotice(Peer peer) {
     _db.execute(
-        'INSERT OR REPLACE INTO unpair_outbox (device_id, cert_fingerprint, token, created_ms) VALUES (?,?,?,?)',
-        [peer.deviceId, peer.certFingerprint, peer.token,
-            DateTime.now().millisecondsSinceEpoch]);
+      'INSERT OR REPLACE INTO unpair_outbox '
+      '(device_id, cert_fingerprint, token, created_ms, host, port) '
+      'VALUES (?,?,?,?,?,?)',
+      [
+        peer.deviceId,
+        peer.certFingerprint,
+        peer.token,
+        DateTime.now().millisecondsSinceEpoch,
+        peer.lastHost,
+        peer.lastPort,
+      ],
+    );
   }
 
   List<Peer> unpairOutbox() => _db
       .select('SELECT * FROM unpair_outbox ORDER BY created_ms ASC')
-      .map((r) => Peer(
-            deviceId: r['device_id'] as String,
-            deviceName: '',
-            platform: '',
-            certFingerprint: r['cert_fingerprint'] as String,
-            token: r['token'] as String,
-            pairedAtMs: r['created_ms'] as int,
-          ))
+      .map(
+        (r) => Peer(
+          deviceId: r['device_id'] as String,
+          deviceName: '',
+          platform: '',
+          certFingerprint: r['cert_fingerprint'] as String,
+          token: r['token'] as String,
+          pairedAtMs: r['created_ms'] as int,
+          lastHost: r['host'] as String?,
+          lastPort: r['port'] as int?,
+        ),
+      )
       .toList();
 
   void clearUnpairNotice(String deviceId) {
     _db.execute('DELETE FROM unpair_outbox WHERE device_id=?', [deviceId]);
+  }
+
+  /// 发现层刷新地址后,同步解绑出箱里的地址(否则对端换 IP 后永远补发失败)。
+  void updateUnpairHost(String deviceId, String host, int port) {
+    _db.execute('UPDATE unpair_outbox SET host=?, port=? WHERE device_id=?', [
+      host,
+      port,
+      deviceId,
+    ]);
   }
 }

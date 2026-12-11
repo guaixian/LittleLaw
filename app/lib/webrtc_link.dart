@@ -135,7 +135,7 @@ class WebRtcLinkManager {
 
       // Trickle ICE:offer 秒发,候选边收集边批量补发(建连快 1~2 秒)。
       final trickle = <String>[];
-      late Timer flushTimer;
+      Timer? flushTimer;
       Future<void> flush() async {
         if (trickle.isEmpty) return;
         final batch = trickle.toList();
@@ -148,8 +148,6 @@ class WebRtcLinkManager {
         } catch (_) {}
       }
 
-      flushTimer = Timer.periodic(
-          const Duration(milliseconds: 250), (_) => unawaited(flush()));
       pc.onIceCandidate = (c) {
         if (c.candidate != null && c.candidate!.isNotEmpty) {
           trickle.add(jsonEncode(c.toMap()));
@@ -158,20 +156,29 @@ class WebRtcLinkManager {
       pc.onIceGatheringState = (s) {
         if (s == RTCIceGatheringState.RTCIceGatheringStateComplete) {
           unawaited(flush());
-          flushTimer.cancel();
+          flushTimer?.cancel();
         }
       };
 
       final pending = _PendingOffer(pc: pc, dc: dc, token: peer.token);
-      pending.trickleTimer = flushTimer;
       _pendingRtc[peerId] = pending;
+      // 应答超时:对方离线时 offer 永远等不到 answer。旧版没有清理路径,
+      // _pendingRtc 里的记录永久残留,`_pendingRtc.containsKey` 早退会让
+      // 该设备此后**再也不会**尝试重连(只能重启 App)。这里到期释放,
+      // 下一次 presence/重连事件可以重新发起。
+      pending.expiryTimer = Timer(const Duration(seconds: 30), () {
+        if (!identical(_pendingRtc[peerId], pending)) return;
+        _pendingRtc.remove(peerId);
+        pending.trickleTimer?.cancel();
+        unawaited(pc.close());
+      });
 
       final offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       // 不等收集:立即把本地描述发出去(候选走 ice 帧后补)。
       final local = await pc.getLocalDescription();
       if (local?.sdp == null) {
-        flushTimer.cancel();
+        pending.expiryTimer?.cancel();
         _pendingRtc.remove(peerId);
         await pc.close();
         return;
@@ -181,7 +188,18 @@ class WebRtcLinkManager {
         'sdp': _stripInlineCandidates(local!.sdp!),
         'candidates': const [],
       });
-    } catch (_) {}
+      // offer 发出后才开始补发候选:否则 ice 帧可能先于 offer 到达,
+      // 对端在没有 SessionDescription 时 addCandidate 会抛错并丢整批。
+      flushTimer = Timer.periodic(
+          const Duration(milliseconds: 250), (_) => unawaited(flush()));
+      pending.trickleTimer = flushTimer;
+    } catch (_) {
+      // 建连/发信令失败:清掉在途记录,否则同样会永久阻塞后续重试。
+      final pending = _pendingRtc.remove(peerId);
+      pending?.trickleTimer?.cancel();
+      pending?.expiryTimer?.cancel();
+      if (pending != null) unawaited(pending.pc.close());
+    }
   }
 
   Future<void> _onRendezvousSignal(RendezvousSignal sig) async {
@@ -214,15 +232,22 @@ class WebRtcLinkManager {
       for (final c in candidates) {
         await pending.pc.addCandidate(_candidateFromCompact(c));
       }
+      // offerer 侧早到的候选:SRD(answer)之后才能落到 pc 上。
+      await _flushEarlyIce(peerId, pending.pc);
       _armChannel(pending.dc, pending.pc, peer);
     } else if (kind == 'ice') {
-      // Trickle 补充候选:在途连接 / answerer 侧 / 已建链路的 pc 均可落。
-      final target = _pendingRtc[peerId]?.pc ??
-          _rendezvousAnswerers[peerId] ??
-          _links[peerId]?.pc;
-      if (target != null) {
-        for (final c in candidates) {
-          await target.addCandidate(_candidateFromCompact(c));
+      // 已建链路:直接加候选;尚未 SRD(先收到 ice 后收到 offer/answer)
+      // 的候选先缓冲,等 _flushEarlyIce 统一补,避免整批丢失。
+      final active = _links[peerId]?.pc;
+      if (active == null) {
+        await _bufferIce(peerId, candidates);
+        return;
+      }
+      for (final c in candidates) {
+        try {
+          await active.addCandidate(_candidateFromCompact(c));
+        } catch (_) {
+          await _bufferIce(peerId, [c]);
         }
       }
     }
@@ -235,28 +260,39 @@ class WebRtcLinkManager {
       Peer peer, String sdp, List<List<dynamic>> candidates) async {
     final rc = engine.rendezvous;
     if (rc == null) return;
+    final peerId = peer.deviceId;
+    RTCPeerConnection? pc;
+    Timer? flushTimer;
+    Timer? timeoutTimer;
+    void cleanup({bool closePc = false}) {
+      flushTimer?.cancel();
+      timeoutTimer?.cancel();
+      if (identical(_rendezvousAnswerers[peerId], pc)) {
+        _rendezvousAnswerers.remove(peerId);
+      }
+      _pendingIce.remove(peerId);
+      if (closePc && pc != null) unawaited(pc.close());
+    }
+
     try {
-      final pc = await createPeerConnection(_rtcConfig())
+      pc = await createPeerConnection(_rtcConfig())
           .timeout(const Duration(seconds: 10));
-      _rendezvousAnswerers[peer.deviceId] = pc;
+      _rendezvousAnswerers[peerId] = pc;
 
       // Trickle ICE:answer 秒发,候选边收集边批量补发。
       final trickle = <String>[];
-      late Timer flushTimer;
       Future<void> flush() async {
         if (trickle.isEmpty) return;
         final batch = trickle.toList();
         trickle.clear();
         try {
-          await rc.sendSignal(peer.deviceId, {
+          await rc.sendSignal(peerId, {
             'kind': 'ice',
             'candidates': [for (final c in batch) _compactCandidate(c)],
           });
         } catch (_) {}
       }
 
-      flushTimer = Timer.periodic(
-          const Duration(milliseconds: 250), (_) => unawaited(flush()));
       pc.onIceCandidate = (c) {
         if (c.candidate != null && c.candidate!.isNotEmpty) {
           trickle.add(jsonEncode(c.toMap()));
@@ -265,33 +301,67 @@ class WebRtcLinkManager {
       pc.onIceGatheringState = (s) {
         if (s == RTCIceGatheringState.RTCIceGatheringStateComplete) {
           unawaited(flush());
-          flushTimer.cancel();
+          flushTimer?.cancel();
         }
       };
       pc.onDataChannel = (dc) {
-        flushTimer.cancel();
-        _rendezvousAnswerers.remove(peer.deviceId);
-        _armChannel(dc, pc, peer);
+        flushTimer?.cancel();
+        timeoutTimer?.cancel();
+        _rendezvousAnswerers.remove(peerId);
+        _pendingIce.remove(peerId);
+        _armChannel(dc, pc!, peer);
       };
+      // 建连失败/对端放弃:30s 后释放 pc 与定时器(旧版只删本地 SDP
+      // 失败分支,失败/放弃的 pc 与 250ms 定时器会永久泄漏)。
+      timeoutTimer = Timer(const Duration(seconds: 30), () {
+        if (!identical(_rendezvousAnswerers[peerId], pc)) return;
+        cleanup(closePc: true);
+      });
+
       await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
       for (final c in candidates) {
         await pc.addCandidate(_candidateFromCompact(c));
       }
+      await _flushEarlyIce(peerId, pc);
       final answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       final local = await pc.getLocalDescription();
       if (local?.sdp == null) {
-        flushTimer.cancel();
-        _rendezvousAnswerers.remove(peer.deviceId);
-        await pc.close();
+        cleanup(closePc: true);
         return;
       }
-      await rc.sendSignal(peer.deviceId, {
+      await rc.sendSignal(peerId, {
         'kind': 'answer',
         'sdp': _stripInlineCandidates(local!.sdp!),
         'candidates': const [],
       });
-    } catch (_) {}
+      flushTimer = Timer.periodic(
+          const Duration(milliseconds: 250), (_) => unawaited(flush()));
+    } catch (_) {
+      cleanup(closePc: true);
+    }
+  }
+
+  /// 早到的 trickle 候选:对端可能先发 ice 帧再发 offer/answer,
+  /// 此时还没有 SessionDescription,直接 addCandidate 会抛错并丢整批。
+  final _pendingIce = <String, List<RTCIceCandidate>>{};
+
+  Future<void> _bufferIce(String peerId, List<dynamic> candidates) async {
+    if (candidates.isEmpty) return;
+    final list = _pendingIce.putIfAbsent(peerId, () => <RTCIceCandidate>[]);
+    for (final c in candidates) {
+      if (list.length < 256) list.add(_candidateFromCompact(c));
+    }
+  }
+
+  Future<void> _flushEarlyIce(String peerId, RTCPeerConnection pc) async {
+    final list = _pendingIce.remove(peerId);
+    if (list == null) return;
+    for (final c in list) {
+      try {
+        await pc.addCandidate(c);
+      } catch (_) {}
+    }
   }
 
   List<dynamic> _compactCandidate(String json) {
@@ -598,6 +668,7 @@ class WebRtcLinkManager {
       // 同一条 pc 的在途 offer 记录一并退役(trickle 定时器停)。
       final pending = _pendingRtc.remove(peer.deviceId);
       pending?.trickleTimer?.cancel();
+      pending?.expiryTimer?.cancel();
       _rendezvousAnswerers.remove(peer.deviceId);
       unawaited(incoming.close());
       unawaited(pc.close());
@@ -625,6 +696,7 @@ class WebRtcLinkManager {
         // LinkAuth 通过 = 链路权威建立时刻:在途 offer 记录退役。
         final pending = _pendingRtc.remove(peer.deviceId);
         pending?.trickleTimer?.cancel();
+        pending?.expiryTimer?.cancel();
         _rendezvousAnswerers.remove(peer.deviceId);
         sink = engine.attachExternalTransport(peer.deviceId, incoming.stream);
         sink!.stream.listen((e) {
@@ -739,6 +811,7 @@ class WebRtcLinkManager {
     await _rcStateSub?.cancel();
     for (final p in _pendingRtc.values) {
       p.trickleTimer?.cancel();
+      p.expiryTimer?.cancel();
       await p.dc.close();
       await p.pc.close();
     }
@@ -768,6 +841,7 @@ class _PendingOffer {
   final RTCDataChannel dc;
   final String token;
   Timer? trickleTimer; // Trickle ICE 补发定时器
+  Timer? expiryTimer; // 应答超时释放(防在途记录永久残留)
 }
 
 class _ActiveLink {
@@ -776,5 +850,3 @@ class _ActiveLink {
   final RTCDataChannel dc;
   final StreamController<Envelope> incoming;
 }
-
-void unawaited(Future<void> f) {}

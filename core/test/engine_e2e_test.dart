@@ -6,9 +6,11 @@ import 'package:test/test.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 /// 轮询等待条件成立。
-Future<void> waitFor(bool Function() cond,
-    {Duration timeout = const Duration(seconds: 15),
-    String description = 'condition'}) async {
+Future<void> waitFor(
+  bool Function() cond, {
+  Duration timeout = const Duration(seconds: 15),
+  String description = 'condition',
+}) async {
   final deadline = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(deadline)) {
     if (cond()) return;
@@ -66,7 +68,8 @@ void main() {
   test('端到端:发现→配对→聊天→双端删除→离线补发→文件→剪贴板→解绑', () async {
     // ---------------------------------------------------------- 1. 发现
     await waitFor(
-      () => a.discovery.current.any((d) => d.deviceId == idB()) &&
+      () =>
+          a.discovery.current.any((d) => d.deviceId == idB()) &&
           b.discovery.current.any((d) => d.deviceId == idA()),
       description: '互相发现',
     );
@@ -99,8 +102,10 @@ void main() {
     // -------------------------------------------------- 3. 建立会话(双通道)
     a.sync.ensureSession(peerBinA, host: '127.0.0.1', port: b.grpcPort);
     b.sync.ensureSession(peerAinB, host: '127.0.0.1', port: a.grpcPort);
-    await waitFor(() => a.isOnline(idB()) && b.isOnline(idA()),
-        description: '双方在线');
+    await waitFor(
+      () => a.isOnline(idB()) && b.isOnline(idA()),
+      description: '双方在线',
+    );
 
     // ---------------------------------------------------------- 4. 聊天
     final sent = await a.sendText(idB(), '你好,LittleLaw! hello 123');
@@ -127,16 +132,13 @@ void main() {
       () => b.loadMessages(idA()).any((m) => m.msgId == a2.msgId),
       description: 'B 收到 A 的回复2',
     );
-    final orderOnA =
-        a.loadMessages(idB()).map((m) => m.msgId).toList();
+    final orderOnA = a.loadMessages(idB()).map((m) => m.msgId).toList();
     expect(orderOnA.last, a2.msgId, reason: 'A 侧最新消息在最后');
-    final orderOnB =
-        b.loadMessages(idA()).map((m) => m.msgId).toList();
+    final orderOnB = b.loadMessages(idA()).map((m) => m.msgId).toList();
     expect(orderOnB.last, a2.msgId, reason: 'B 侧最新消息在最后');
     // A 自己两条消息的先后关系保持。
     expect(orderOnA.indexOf(sent.msgId) < orderOnA.indexOf(a2.msgId), isTrue);
-    expect(a2.lamport, greaterThan(b1.lamport),
-        reason: '水位被对端高位号顶上去');
+    expect(a2.lamport, greaterThan(b1.lamport), reason: '水位被对端高位号顶上去');
 
     // -------------------------------------------------- 5. 双端删除(在线)
     await b.deleteMessages(idA(), [sent.msgId, b1.msgId, a2.msgId]);
@@ -188,7 +190,10 @@ void main() {
     // ---------------------------------------------------------- 7. 文件传输
     final rng = Random(42);
     final srcFile = File('${dirA.path}/test.bin');
-    final srcBytes = List<int>.generate(3 * 1024 * 1024 + 123, (_) => rng.nextInt(256));
+    final srcBytes = List<int>.generate(
+      3 * 1024 * 1024 + 123,
+      (_) => rng.nextInt(256),
+    );
     await srcFile.writeAsBytes(srcBytes);
     final srcSha = sha256.convert(srcBytes).toString();
 
@@ -200,8 +205,11 @@ void main() {
       }
     });
     await a.sendFile(idB(), srcFile.path);
-    await waitFor(() => doneProgress != null,
-        description: 'B 文件接收完成', timeout: const Duration(seconds: 60));
+    await waitFor(
+      () => doneProgress != null,
+      description: 'B 文件接收完成',
+      timeout: const Duration(seconds: 60),
+    );
     await psub.cancel();
 
     // 收件按发送方设备分目录,以消息记录的实际路径为准。
@@ -229,28 +237,45 @@ void main() {
     await csub.cancel();
     expect(clipEvent!.text, '剪贴板内容 test-clip');
 
+    // 应用自己持有的持久语音也属于可安全清除的聊天附件。
+    final voiceFile = File('${dirA.path}/voice/outgoing/voice_test.m4a');
+    await voiceFile.parent.create(recursive: true);
+    await voiceFile.writeAsBytes([1, 2, 3, 4], flush: true);
+    await a.sendVoice(idB(), voiceFile.path, 800);
+
     // ---------------------------------------------------------- 9. 解绑
     await a.unpair(idB());
     await waitFor(
       () => a.peerById(idB()) == null && b.peerById(idA()) == null,
       description: '双端信任记录已清除',
     );
-    // 墓碑会话:双端各留一条解绑系统消息(Telegram 全删模型 + 可观察性)。
-    final tombA =
-        a.loadMessages(idB()).where((m) => m.kind == Message.kindSystem);
-    expect(tombA.length, 1, reason: 'A 侧应有解绑墓碑');
-    expect(tombA.first.text, contains('解除配对'));
-    final tombB =
-        b.loadMessages(idA()).where((m) => m.kind == Message.kindSystem);
-    expect(tombB.length, 1, reason: 'B 侧应有解绑墓碑(经 Unpair RPC 清库)');
-    // 普通消息全部清除。
+    // 解绑必须彻底移除双端会话，不保留墓碑消息或空会话。
+    expect(a.loadMessages(idB()), isEmpty);
+    expect(b.loadMessages(idA()), isEmpty);
     expect(
-        a.loadMessages(idB())
-            .where((m) => m.kind != Message.kindSystem),
-        isEmpty);
+      a.store
+          .conversationSummaries(idA())
+          .where((c) => c.convId == Store.convIdFor(idA(), idB())),
+      isEmpty,
+    );
     expect(
-        b.loadMessages(idA())
-            .where((m) => m.kind != Message.kindSystem),
-        isEmpty);
+      b.store
+          .conversationSummaries(idB())
+          .where((c) => c.convId == Store.convIdFor(idA(), idB())),
+      isEmpty,
+    );
+    // 已接收的附件也属于该会话的本地聊天数据；发送源文件必须保留。
+    // 在途 IO 在解绑时被取消，收尾句柄可在下一事件循环关闭。
+    await waitFor(
+      () => !inboxFile.existsSync(),
+      description: '解绑后接收附件清除: ${inboxFile.path}',
+    );
+    await waitFor(
+      () => !voiceFile.existsSync(),
+      description: '解绑后持久语音清除: ${voiceFile.path}',
+    );
+    expect(await inboxFile.exists(), isFalse);
+    expect(await voiceFile.exists(), isFalse);
+    expect(await srcFile.exists(), isTrue);
   }, timeout: const Timeout(Duration(minutes: 5)));
 }
