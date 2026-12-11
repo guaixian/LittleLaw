@@ -479,15 +479,6 @@ class _ChatPageState extends State<ChatPage> {
     if (target != null) _voiceFiles.discard(target);
   }
 
-  // ------------------------------------------------------------ 表情回应
-
-  static const _quickReactions = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
-
-  void _react(Message m, String emoji) {
-    final mine = m.reactions[widget.engine.identity.deviceId];
-    widget.engine.setReaction(_convKey, m.msgId, mine == emoji ? '' : emoji);
-  }
-
   // ------------------------------------------------------------ 粘贴发送
 
   /// Ctrl+V(输入框内或页面任意处):
@@ -781,26 +772,17 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _presentMessageMenu(Message m, Offset position) async {
     final actions = _messageActionsFor(m);
     final compact = _usesDesktopMenus(context);
-    final command = await showGlassPopover<_MessageMenuCommand>(
+    final action = await showGlassPopover<_MessageActionId>(
       context: context,
       anchor: position,
       builder: (menuContext) => _MessageMenu(
         compact: compact,
         actions: actions,
-        reactions: _quickReactions,
-        onAction: (action) =>
-            Navigator.of(menuContext).pop(_MessageMenuCommand.action(action)),
-        onReaction: (emoji) =>
-            Navigator.of(menuContext).pop(_MessageMenuCommand.reaction(emoji)),
+        onAction: (selected) => Navigator.of(menuContext).pop(selected),
       ),
     );
-    if (command == null || !mounted) return;
-    final emoji = command.emoji;
-    if (emoji != null) {
-      _react(m, emoji);
-      return;
-    }
-    await _performMessageAction(m, command.action!);
+    if (action == null || !mounted) return;
+    await _performMessageAction(m, action);
   }
 
   /// 动作列表是唯一事实来源：桌面和移动纯图标布局都消费它。
@@ -1437,7 +1419,6 @@ class _ChatPageState extends State<ChatPage> {
           ? _plainFutureFor(m)
           : null,
       onResend: mine ? () => widget.engine.resendMessage(m.msgId) : null,
-      onReaction: (emoji) => _react(m, emoji),
       onTap: () {
         if (_selecting) {
           _toggleSelect(m.msgId);
@@ -1743,103 +1724,36 @@ class _MenuAction<T> {
   final bool destructive;
 }
 
-class _MessageMenuCommand {
-  const _MessageMenuCommand.action(this.action) : emoji = null;
-  const _MessageMenuCommand.reaction(this.emoji) : action = null;
-
-  final _MessageActionId? action;
-  final String? emoji;
-}
-
-/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态）。
-/// 桌面用 34px 紧凑图标，移动端放大到 42px 保证触摸命中。
+/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态），只保留一排
+/// 紧凑图标动作；不再有表情回应行，高度更矮、不挡消息。
 class _MessageMenu extends StatelessWidget {
   const _MessageMenu({
     required this.actions,
-    required this.reactions,
     required this.onAction,
-    required this.onReaction,
     this.compact = false,
   });
 
   final List<_MenuAction<_MessageActionId>> actions;
-  final List<String> reactions;
   final ValueChanged<_MessageActionId> onAction;
-  final ValueChanged<String> onReaction;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
+    // 单排图标菜单按动作数量收紧宽度，避免浮层比内容宽出一截。
+    final tile = compact ? 34.0 : 42.0;
+    final count = actions.length;
+    final contentWidth = tile * count + 2.0 * (count - 1) + 11 + 20;
     return GlassContainer(
       key: const ValueKey('message-menu'),
-      width: compact ? 264 : 272,
+      width: contentWidth + 16,
       radius: 20,
       blur: true,
       padding: const EdgeInsets.all(8),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _QuickReactionRow(
-            reactions: reactions,
-            onSelected: onReaction,
-            buttonSize: compact ? 32 : 38,
-            fontSize: compact ? 19 : 22,
-          ),
-          Divider(height: compact ? 12 : 14, thickness: 0.7, color: p.separator),
-          _MessageActionIcons(
-            actions: actions,
-            onSelected: onAction,
-            compact: compact,
-          ),
-        ],
+      child: _MessageActionIcons(
+        actions: actions,
+        onSelected: onAction,
+        compact: compact,
       ),
-    );
-  }
-}
-
-class _QuickReactionRow extends StatelessWidget {
-  const _QuickReactionRow({
-    required this.reactions,
-    required this.onSelected,
-    required this.buttonSize,
-    required this.fontSize,
-  });
-
-  final List<String> reactions;
-  final ValueChanged<String> onSelected;
-  final double buttonSize;
-  final double fontSize;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        for (final emoji in reactions)
-          SizedBox(
-            key: ValueKey('message-reaction-$emoji'),
-            width: buttonSize,
-            height: buttonSize,
-            child: Semantics(
-              button: true,
-              label: '回应 $emoji',
-              child: Tooltip(
-                message: '回应 $emoji',
-                child: InkResponse(
-                  onTap: () => onSelected(emoji),
-                  radius: buttonSize / 2,
-                  containedInkWell: true,
-                  highlightShape: BoxShape.circle,
-                  child: Center(
-                    child: Text(emoji, style: TextStyle(fontSize: fontSize)),
-                  ),
-                ),
-              ),
-            ),
-          ),
-      ],
     );
   }
 }
@@ -2060,7 +1974,6 @@ class _MessageBubble extends StatelessWidget {
     this.onResend,
     this.senderName,
     this.showSender = true,
-    this.onReaction,
     this.engine,
     this.plainFuture,
   });
@@ -2077,7 +1990,6 @@ class _MessageBubble extends StatelessWidget {
   final bool selecting;
   final VoidCallback onTap;
   final void Function(Offset position) onLongPress;
-  final void Function(String emoji)? onReaction;
 
   /// 引擎引用:图片气泡需要走解密缓存路径(vault 模式 filePath 是 .llenc)。
   final LittleLawEngine? engine;
@@ -2148,7 +2060,6 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   _content(context, p),
-                  if (message.reactions.isNotEmpty) _reactionChips(context, p),
                 ],
               ),
             ),
@@ -2167,46 +2078,6 @@ class _MessageBubble extends StatelessWidget {
             ),
           ),
       ],
-    );
-  }
-
-  /// 表情回应角标:按 emoji 聚合计数,点击切换自己的回应。
-  Widget _reactionChips(BuildContext context, GlassPalette p) {
-    final aggregated = <String, List<String>>{};
-    message.reactions.forEach((device, emoji) {
-      aggregated.putIfAbsent(emoji, () => []).add(device);
-    });
-    final entries = aggregated.entries.toList()
-      ..sort((a, b) => b.value.length.compareTo(a.value.length));
-    return Padding(
-      padding: const EdgeInsets.only(top: 2),
-      child: Wrap(
-        spacing: 4,
-        children: [
-          for (final e in entries)
-            GestureDetector(
-              onTap: onReaction != null ? () => onReaction!(e.key) : null,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: p.chipFill,
-                  borderRadius: BorderRadius.circular(GlassRadius.pill),
-                  border: Border.all(color: p.cardBorder, width: 0.8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(e.key, style: const TextStyle(fontSize: 13)),
-                    if (e.value.length > 1) ...[
-                      const SizedBox(width: 3),
-                      Text('${e.value.length}', style: GlassText.caption2(p)),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 

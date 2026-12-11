@@ -6,7 +6,6 @@
 // 说明：widget 测试默认字体是方块，这里加载系统中文 TTF 覆盖 Roboto，
 // 让截图能看清菜单标题/按钮文字。
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -26,7 +26,7 @@ void main() {
       expect(find.text('管理'), findsNothing);
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNWidgets(6),
+        findsNothing,
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
@@ -44,6 +44,9 @@ void main() {
         find.descendant(of: menu, matching: find.byTooltip('复制')),
         findsOneWidget,
       );
+      // 表情回应已下线：菜单里不再有 emoji 行，也不再占高度。
+      expect(find.text('👍'), findsNothing);
+      expect(find.byKey(const ValueKey('message-reaction-👍')), findsNothing);
       expect(find.byKey(const ValueKey('message-action-copy')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('message-action-forward')),
@@ -61,9 +64,6 @@ void main() {
         find.byKey(const ValueKey('message-action-delete')),
         findsOneWidget,
       );
-      for (final emoji in const ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
-        expect(find.byKey(ValueKey('message-reaction-$emoji')), findsOneWidget);
-      }
       final menuRect = tester.getRect(
         find.byKey(const ValueKey('message-menu')),
       );
@@ -74,14 +74,10 @@ void main() {
       expect(menuRect.right, lessThanOrEqualTo(1000 - 12));
       expect(menuRect.bottom, lessThanOrEqualTo(800 - 12));
       expect(menuRect.width, lessThanOrEqualTo(270));
-      expect(menuRect.height, lessThanOrEqualTo(110));
+      expect(menuRect.height, lessThanOrEqualTo(60));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
         const Size(34, 34),
-      );
-      expect(
-        tester.getSize(find.byKey(const ValueKey('message-reaction-👍'))),
-        const Size(32, 32),
       );
 
       await tester.tap(find.byKey(const ValueKey('message-action-copy')));
@@ -98,18 +94,24 @@ void main() {
     });
   });
 
-  testWidgets('桌面右键浮层的独立快捷表情只更新回应', (tester) async {
+  testWidgets('桌面右键浮层只有图标动作，没有表情回应行', (tester) async {
     await _withChat(tester, (fixture) async {
       await tester.tapAt(
         _messageMenuAnchor(tester),
         buttons: kSecondaryMouseButton,
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('message-menu')), findsOneWidget);
+      final menu = find.byKey(const ValueKey('message-menu'));
+      expect(menu, findsOneWidget);
+      expect(find.text('👍'), findsNothing);
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNothing,
+      );
 
-      await tester.tap(find.byKey(const ValueKey('message-reaction-👍')));
+      // 点击空白关闭浮层，消息与回应都不应被改写。
+      await tester.tapAt(const Offset(900, 700));
       await tester.pumpAndSettle();
-
       expect(find.byKey(const ValueKey('message-menu')), findsNothing);
       expect(fixture.storedMessages, hasLength(2));
       expect(fixture.storedMessages.map((m) => m.text), [
@@ -119,7 +121,7 @@ void main() {
       final target = fixture.storedMessages.firstWhere(
         (message) => message.text == 'menu-target',
       );
-      expect(target.reactions[fixture.engine.identity.deviceId], '👍');
+      expect(target.reactions, isEmpty);
     });
   });
 
@@ -168,21 +170,18 @@ void main() {
       expect(find.text('常用操作'), findsNothing);
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNWidgets(6),
+        findsNothing,
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
         findsNWidgets(5),
       );
       _expectNoVisibleActionLabels(menu, const ['复制', '转发', '分享', '多选', '删除']);
-      expect(tester.getRect(menu).height, lessThanOrEqualTo(112));
+      expect(find.text('👍'), findsNothing);
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(60));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
         const Size(42, 42),
-      );
-      expect(
-        tester.getSize(find.byKey(const ValueKey('message-reaction-👍'))),
-        const Size(38, 38),
       );
       final copyRect = tester.getRect(
         find.byKey(const ValueKey('message-action-copy')),
