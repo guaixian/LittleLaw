@@ -299,8 +299,8 @@ jobs:
   # 每次 main 推送滚动更新 nightly 预发布;推 v* tag 出正式版。
   release:
     # Android 单独成 job：插件门户/镜像偶尔抽风不应该拖垮整次发布，
-  # 因此 release 不把它列进 needs，APK 有就带上、没有就跳过。
-  needs: [windows, linux, macos, ios, go-server]
+    # 因此 release 不把它列进 needs，APK 有就带上、没有就跳过。
+    needs: [windows, linux, macos, ios, go-server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
