@@ -244,10 +244,15 @@ jobs:
           KEY_PASSWORD: ${{ env.SIGN_PASS }}
         run: |
           set -o pipefail
-          if ! flutter build apk --release --split-per-abi 2>&1 | tee "$RUNNER_TEMP/build.log"; then
-            ERR=$(grep -iE -m 3 "exception|failed|error" "$RUNNER_TEMP/build.log" | tr '\n' ' | ' | cut -c1-220)
-            echo "::error title=apk-build::$ERR"
-            exit 1
+          build() { flutter build apk --release --split-per-abi 2>&1 | tee "$RUNNER_TEMP/build.log"; }
+          if ! build; then
+            echo "::warning title=apk-retry::first attempt failed (usually a Gradle plugin-portal network flake), retrying once"
+            sleep 20
+            if ! build; then
+              ERR=$(grep -iE -m 3 "exception|failed|error" "$RUNNER_TEMP/build.log" | tr '\n' ' | ' | cut -c1-220)
+              echo "::error title=apk-build::$ERR"
+              exit 1
+            fi
           fi
         working-directory: app
       - name: 上传签名密钥库(重要:下载保存,产物保留期 90 天)

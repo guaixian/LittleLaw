@@ -1,8 +1,8 @@
 ; LittleLaw Windows 安装程序(Inno Setup 6)
-; CI: & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=2.6.9 tool\installer\littlelaw.iss
+; CI: & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAppVersion=2.6.10 tool\installer\littlelaw.iss
 
 #ifndef AppVersion
-  #define AppVersion "2.6.9"
+  #define AppVersion "2.6.10"
 #endif
 
 [Setup]
