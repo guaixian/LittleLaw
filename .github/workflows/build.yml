@@ -53,11 +53,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      # 首次安装失败(网络/缓存抖动)时,用无缓存模式自动重试一次。
+      - name: 安装 Flutter(首次尝试)
+        id: flutter_first
+        uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.50.2"
           channel: stable
           cache: true
+        continue-on-error: true
+      - name: 安装 Flutter(重试,禁用缓存)
+        if: steps.flutter_first.outcome == 'failure'
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.2"
+          channel: stable
+          cache: false
       - run: flutter pub get
         working-directory: app
       - run: flutter build windows --release
@@ -267,13 +278,13 @@ jobs:
       - name: 打包未签名 IPA(爱思助手/AltStore 以 Apple ID 自签)
         run: |
           set -e
-          STAGE=app/build/ipa-stage/Payload
-          rm -rf app/build/ipa-stage
-          mkdir -p "$STAGE"
-          cp -R app/build/ios/iphoneos/Runner.app "$STAGE/"
-          cd app/build/ipa-stage
-          zip -qry "$OLDPWD/app/build/LittleLaw-ios-unsigned.ipa" Payload
-          ls -lh app/build/LittleLaw-ios-unsigned.ipa
+          ROOT="$PWD"
+          STAGE="$ROOT/app/build/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$ROOT/app/build/ios/iphoneos/Runner.app" "$STAGE/Payload/"
+          (cd "$STAGE" && zip -qry "$ROOT/app/build/LittleLaw-ios-unsigned.ipa" Payload)
+          ls -lh "$ROOT/app/build/LittleLaw-ios-unsigned.ipa"
       - uses: actions/upload-artifact@v4
         with:
           name: ios-unsigned
