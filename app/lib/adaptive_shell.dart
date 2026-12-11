@@ -9,7 +9,8 @@ import 'globals.dart';
 import 'group_create_page.dart';
 import 'group_info_page.dart';
 import 'i18n.dart';
-import 'main.dart' show ConnectPage, ProfilePage, startPairFlow;
+import 'main.dart'
+    show ContactsPage, DevicesPage, DevicesView, ProfilePage, startPairFlow;
 import 'search_page.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
@@ -24,7 +25,7 @@ class AdaptiveHomeShell extends StatefulWidget {
 }
 
 class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
-  int _tab = 0; // 0=聊天 1=连接 2=设置
+  int _tab = 0; // 0=首页 1=发现 2=联系人 3=设置
   String? _activeKey; // 打开的会话(群 ID 或对方设备 ID)
   final _subscriptions = <StreamSubscription>[];
   final _discovered = <String, DiscoveredDevice>{};
@@ -114,28 +115,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             child: Row(
               children: [
                 _iconRail(p),
-                Expanded(
-                  child: _tab == 1
-                      ? _standalonePane(
-                          p,
-                          title: L10n.t('nav.connect'),
-                          child: const ConnectPage(),
-                          maxWidth: 860,
-                        )
-                      : _tab == 2
-                      ? _standalonePane(
-                          p,
-                          title: L10n.t('nav.settings'),
-                          child: const ProfilePage(),
-                          maxWidth: 760,
-                        )
-                      : Row(
-                          children: [
-                            SizedBox(width: 328, child: _conversationPane(p)),
-                            Expanded(child: _rightPane(p)),
-                          ],
-                        ),
-                ),
+                Expanded(child: _tabBody(p)),
               ],
             ),
           ),
@@ -144,7 +124,36 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
   }
 
-  /// 连接/设置页:独占剩余宽度,玻璃壳内限宽居中。
+  Widget _tabBody(GlassPalette p) {
+    return switch (_tab) {
+      1 => _standalonePane(
+        p,
+        title: L10n.t('nav.discovery'),
+        child: DevicesPage(engine: engine, view: DevicesView.discovery),
+        maxWidth: 860,
+      ),
+      2 => _standalonePane(
+        p,
+        title: L10n.t('nav.contacts'),
+        child: ContactsPage(engine: engine),
+        maxWidth: 860,
+      ),
+      3 => _standalonePane(
+        p,
+        title: L10n.t('nav.settings'),
+        child: const ProfilePage(),
+        maxWidth: 760,
+      ),
+      _ => Row(
+        children: [
+          SizedBox(width: 328, child: _conversationPane(p)),
+          Expanded(child: _rightPane(p)),
+        ],
+      ),
+    };
+  }
+
+  /// 发现/联系人/设置页:独占剩余宽度,玻璃壳内限宽居中。
   Widget _standalonePane(
     GlassPalette p, {
     required String title,
@@ -242,7 +251,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         children: [
           // 顶部:我的头像(点击跳设置修改)。
           GestureDetector(
-            onTap: () => setState(() => _tab = 2),
+            onTap: () => setState(() => _tab = 3),
             child: Container(
               width: 44,
               height: 44,
@@ -260,10 +269,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             ),
           ),
           const SizedBox(height: 18),
-          item(Icons.forum_outlined, L10n.t('nav.chats'), 0),
-          item(Icons.qr_code_scanner_outlined, L10n.t('nav.connect'), 1),
-          const Spacer(),
-          item(Icons.settings_outlined, L10n.t('nav.settings'), 2),
+          item(Icons.home_outlined, L10n.t('nav.home'), 0),
+          item(Icons.explore_outlined, L10n.t('nav.discovery'), 1),
+          item(Icons.people_outline_rounded, L10n.t('nav.contacts'), 2),
+          item(Icons.settings_outlined, L10n.t('nav.settings'), 3),
           const SizedBox(height: 6),
         ],
       ),
@@ -347,7 +356,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(L10n.t('nav.chats'), style: GlassText.title3(p)),
+                  child: Text(L10n.t('nav.home'), style: GlassText.title3(p)),
                 ),
                 GlassIconButton(
                   tooltip: L10n.t('common.search'),

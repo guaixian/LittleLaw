@@ -10,6 +10,15 @@ class L10n {
 
   static const _zh = <String, String>{
     'nav.devices': '设备',
+    'nav.home': '首页',
+    'nav.discovery': '发现',
+    'nav.messages': '消息',
+    'nav.contacts': '联系人',
+    'contacts.add': '添加连接',
+    'messages.subtitle': '最近的会话与未读消息',
+    'messages.emptyTitle': '暂无消息',
+    'messages.emptyBody': '选择一位联系人，开始一段安全会话',
+    'messages.openContacts': '查看联系人',
     'nav.connect': '连接',
     'nav.profile': '我的',
     'nav.chats': '聊天',
@@ -161,6 +170,15 @@ class L10n {
 
   static const _en = <String, String>{
     'nav.devices': 'Devices',
+    'nav.home': 'Home',
+    'nav.discovery': 'Discover',
+    'nav.messages': 'Messages',
+    'nav.contacts': 'Contacts',
+    'contacts.add': 'Add connection',
+    'messages.subtitle': 'Recent conversations and unread messages',
+    'messages.emptyTitle': 'No messages yet',
+    'messages.emptyBody': 'Choose a contact and start a secure conversation',
+    'messages.openContacts': 'View contacts',
     'nav.connect': 'Connect',
     'nav.profile': 'Me',
     'nav.chats': 'Chats',

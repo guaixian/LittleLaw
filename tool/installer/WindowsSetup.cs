@@ -13,13 +13,13 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("LittleLaw Setup")]
 [assembly: AssemblyProduct("LittleLaw")]
 [assembly: AssemblyCompany("guaixian")]
-[assembly: AssemblyVersion("2.6.5.16")]
-[assembly: AssemblyFileVersion("2.6.5.16")]
+[assembly: AssemblyVersion("2.6.7.18")]
+[assembly: AssemblyFileVersion("2.6.7.18")]
 
 internal static class LittleLawInstaller
 {
     private const string ProductName = "LittleLaw";
-    private const string Version = "2.6.5";
+    private const string Version = "2.6.7";
     private const string Publisher = "guaixian";
     private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\LittleLaw";
 

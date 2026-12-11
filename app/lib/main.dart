@@ -26,6 +26,7 @@ import 'hotspot_page.dart';
 import 'i18n.dart';
 import 'intro_page.dart';
 import 'message_notifications.dart';
+import 'messages_page.dart';
 import 'push_wake.dart';
 import 'quick_pair_page.dart';
 import 'remote_pair_page.dart';
@@ -549,7 +550,7 @@ Future<void> startPairFlow(
 }
 
 // ---------------------------------------------------------------------------
-// 主页骨架:设备 / 连接 / 我的(iOS 27 胶囊 Tab Bar)
+// 主页骨架:消息 / 联系人 / 我的(iOS 27 胶囊 Tab Bar)
 // ---------------------------------------------------------------------------
 
 class HomeShell extends StatefulWidget {
@@ -565,10 +566,14 @@ class _HomeShellState extends State<HomeShell> {
   StreamSubscription? _peerRemovedSub;
 
   /// 页面只创建一次:切 Tab 不销毁状态(草稿/滚动位置/加载中的列表)。
-  late final List<Widget> _pages = const [
-    DevicesPage(),
-    ConnectPage(),
-    ProfilePage(),
+  late final List<Widget> _pages = [
+    MessagesPage(
+      engine: _engine!,
+      onOpenContacts: () => setState(() => _index = 2),
+    ),
+    const DevicesPage(view: DevicesView.discovery),
+    const ContactsPage(),
+    const ProfilePage(),
   ];
 
   @override
@@ -667,21 +672,7 @@ class _HomeShellState extends State<HomeShell> {
     return ValueListenableBuilder<int>(
       valueListenable: unreadCount,
       builder: (context, unread, _) {
-        final items = [
-          GlassNavItem(
-            icon: Icons.devices_outlined,
-            label: L10n.t('nav.devices'),
-            count: unread,
-          ),
-          GlassNavItem(
-            icon: Icons.qr_code_scanner_outlined,
-            label: L10n.t('nav.connect'),
-          ),
-          GlassNavItem(
-            icon: Icons.person_outline,
-            label: L10n.t('nav.profile'),
-          ),
-        ];
+        final items = mainNavItems(unread);
 
         return Scaffold(
           backgroundColor: p.canvas,
@@ -724,18 +715,43 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
+/// 主导航：首页、发现、联系人、设置。连接功能并入发现页右上角「＋」。
+List<GlassNavItem> mainNavItems(int unread) => [
+  GlassNavItem(
+    icon: Icons.home_outlined,
+    label: L10n.t('nav.home'),
+    count: unread,
+  ),
+  GlassNavItem(icon: Icons.explore_outlined, label: L10n.t('nav.discovery')),
+  GlassNavItem(
+    icon: Icons.people_outline_rounded,
+    label: L10n.t('nav.contacts'),
+  ),
+  GlassNavItem(icon: Icons.settings_outlined, label: L10n.t('nav.settings')),
+];
+
 // ---------------------------------------------------------------------------
-// 设备页:已配对 + 附近的设备
+// 设备发现与联系人共用视图
 // ---------------------------------------------------------------------------
 
+enum DevicesView { discovery, contacts }
+
 class DevicesPage extends StatefulWidget {
-  const DevicesPage({super.key});
+  const DevicesPage({
+    super.key,
+    this.engine,
+    this.view = DevicesView.discovery,
+  });
+
+  final LittleLawEngine? engine;
+  final DevicesView view;
 
   @override
   State<DevicesPage> createState() => _DevicesPageState();
 }
 
 class _DevicesPageState extends State<DevicesPage> {
+  LittleLawEngine get _engineInstance => widget.engine ?? _engine!;
   final _discovered = <String, DiscoveredDevice>{};
   final _subscriptions = <StreamSubscription>[];
   Timer? _snapshotTimer;
@@ -744,7 +760,7 @@ class _DevicesPageState extends State<DevicesPage> {
   @override
   void initState() {
     super.initState();
-    final engine = _engine!;
+    final engine = _engineInstance;
     _knownPeerIds.addAll(engine.peers.map((p) => p.deviceId));
 
     _subscriptions.add(
@@ -834,12 +850,13 @@ class _DevicesPageState extends State<DevicesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final engine = _engine!;
+    final engine = _engineInstance;
     final peers = engine.peers;
     // 渲染时过滤:已配对设备不出现在附近列表(同意配对瞬间即消失)。
     _discovered.removeWhere((id, d) => engine.peerById(id) != null);
     final discovered = _discovered.values.toList();
     final groups = engine.groups;
+    final discovering = widget.view == DevicesView.discovery;
 
     return PageScaffold(
       child: RefreshIndicator(
@@ -855,7 +872,7 @@ class _DevicesPageState extends State<DevicesPage> {
               child: SizedBox(height: GlassShellScope.of(context).topInset),
             ),
             SliverToBoxAdapter(child: _header(engine)),
-            if (peers.isNotEmpty) ...[
+            if (!discovering && peers.isNotEmpty) ...[
               SliverToBoxAdapter(
                 child: SectionHeader(L10n.t('devices.paired')),
               ),
@@ -866,7 +883,7 @@ class _DevicesPageState extends State<DevicesPage> {
                 ),
               ),
             ],
-            if (groups.isNotEmpty) ...[
+            if (!discovering && groups.isNotEmpty) ...[
               SliverToBoxAdapter(
                 child: SectionHeader(L10n.t('devices.groups')),
               ),
@@ -877,18 +894,37 @@ class _DevicesPageState extends State<DevicesPage> {
                 ),
               ),
             ],
-            SliverToBoxAdapter(child: SectionHeader(L10n.t('devices.nearby'))),
-            SliverToBoxAdapter(
-              child: discovered.isEmpty
-                  ? _searchingPanel(engine)
-                  : GlassGroup(
-                      dividerIndent: 62,
-                      children: [for (final d in discovered) _discoveredRow(d)],
-                    ),
-            ),
-            SliverToBoxAdapter(child: _createGroupRow(engine)),
+            if (discovering) ...[
+              SliverToBoxAdapter(
+                child: SectionHeader(L10n.t('devices.nearby')),
+              ),
+              SliverToBoxAdapter(
+                child: discovered.isEmpty
+                    ? _searchingPanel(engine)
+                    : GlassGroup(
+                        dividerIndent: 62,
+                        children: [
+                          for (final d in discovered) _discoveredRow(d),
+                        ],
+                      ),
+              ),
+            ],
+            if (!discovering)
+              SliverToBoxAdapter(child: _createGroupRow(engine)),
             const SliverToBoxAdapter(child: GlassBottomSpacer()),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 原“连接”页不再占主导航，统一从发现页右上角「＋」进入。
+  void _openConnect() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GlassScaffold(
+          title: '添加连接',
+          body: ConnectPage(embedded: true, engine: _engineInstance),
         ),
       ),
     );
@@ -905,7 +941,11 @@ class _DevicesPageState extends State<DevicesPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         GlassPageTitle(
-          title: L10n.t('nav.devices'),
+          title: L10n.t(
+            widget.view == DevicesView.discovery
+                ? 'nav.discovery'
+                : 'nav.contacts',
+          ),
           subtitle: L10n.t('header.tagline'),
           actions: [
             GlassIconButton(
@@ -913,9 +953,16 @@ class _DevicesPageState extends State<DevicesPage> {
               tooltip: L10n.t('common.search'),
               glass: true,
               onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => SearchPage(engine: _engine!)),
+                MaterialPageRoute(builder: (_) => SearchPage(engine: engine)),
               ),
             ),
+            if (widget.view == DevicesView.discovery)
+              GlassIconButton(
+                icon: Icons.add_rounded,
+                tooltip: L10n.t('contacts.add'),
+                glass: true,
+                onPressed: _openConnect,
+              ),
           ],
         ),
         Container(
@@ -1092,7 +1139,7 @@ class _DevicesPageState extends State<DevicesPage> {
   }
 
   void _peerMenu(Peer peer) {
-    final engine = _engine!;
+    final engine = _engineInstance;
     final p = GlassPalette.of(context);
     final isSelf = engine.isSelfDevice(peer.deviceId);
     showGlassSheet<void>(
@@ -1260,7 +1307,7 @@ class _DevicesPageState extends State<DevicesPage> {
               style: FilledButton.styleFrom(backgroundColor: p.critical),
               onPressed: () async {
                 Navigator.of(ctx).pop();
-                await _engine!.unpair(peer.deviceId);
+                await _engineInstance.unpair(peer.deviceId);
                 showToast(
                   '已解除与 ${peer.deviceName} 的配对',
                   type: ToastType.success,
@@ -1277,15 +1324,34 @@ class _DevicesPageState extends State<DevicesPage> {
 }
 
 // ---------------------------------------------------------------------------
+// 联系人页：仅群聊与已配对设备/好友，不包含发现和连接操作。
+// ---------------------------------------------------------------------------
+
+class ContactsPage extends StatelessWidget {
+  const ContactsPage({super.key, this.engine});
+
+  final LittleLawEngine? engine;
+
+  @override
+  Widget build(BuildContext context) {
+    return DevicesPage(engine: engine, view: DevicesView.contacts);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 连接页:三种连接方式(服务器设置在设置页)
 // ---------------------------------------------------------------------------
 
 class ConnectPage extends StatelessWidget {
-  const ConnectPage({super.key});
+  const ConnectPage({super.key, this.embedded = false, this.engine});
+
+  /// 作为联系人页「＋」的二级页时，由外层 GlassScaffold 提供返回与标题。
+  final bool embedded;
+  final LittleLawEngine? engine;
 
   @override
   Widget build(BuildContext context) {
-    final engine = _engine;
+    final engine = this.engine ?? _engine;
     final rtc = rtcManager;
     if (engine == null || rtc == null) {
       return const SizedBox.shrink();
@@ -1325,14 +1391,15 @@ class ConnectPage extends StatelessWidget {
     return PageScaffold(
       child: ListView(
         padding: EdgeInsets.only(
-          top: GlassShellScope.of(context).topInset,
+          top: embedded ? 0 : GlassShellScope.of(context).topInset,
           bottom: 0,
         ),
         children: [
-          GlassPageTitle(
-            title: L10n.t('connect.title'),
-            subtitle: L10n.t('connect.subtitle'),
-          ),
+          if (!embedded)
+            GlassPageTitle(
+              title: L10n.t('connect.title'),
+              subtitle: L10n.t('connect.subtitle'),
+            ),
           for (final item in items)
             GlassCard(
               margin: const EdgeInsets.symmetric(

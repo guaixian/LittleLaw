@@ -1,0 +1,448 @@
+import 'dart:io';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:littlelaw/chat_page.dart';
+import 'package:littlelaw/globals.dart';
+import 'package:littlelaw/group_info_page.dart';
+import 'package:littlelaw/theme/app_theme.dart';
+import 'package:littlelaw_core/littlelaw_core.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('桌面紧凑纯图标浮层跟随光标且复制不改变消息', (tester) async {
+    await _withChat(tester, (fixture) async {
+      final before = fixture.storedMessages;
+      final anchor = await _openMessageMenu(tester);
+
+      final menu = find.byKey(const ValueKey('message-menu'));
+      expect(menu, findsOneWidget);
+      expect(find.byType(PopupMenuItem<dynamic>), findsNothing);
+      expect(find.text('常用操作'), findsNothing);
+      expect(find.text('转发与分享'), findsNothing);
+      expect(find.text('管理'), findsNothing);
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNWidgets(6),
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(Icon)),
+        findsNWidgets(5),
+      );
+      _expectNoVisibleActionLabels(menu, const [
+        '复制',
+        '转发',
+        '分享',
+        '多选',
+        '删除',
+        '消息操作',
+      ]);
+      expect(
+        find.descendant(of: menu, matching: find.byTooltip('复制')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('message-action-copy')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('message-action-forward')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('message-action-share')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('message-action-select')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('message-action-delete')),
+        findsOneWidget,
+      );
+      for (final emoji in const ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
+        expect(find.byKey(ValueKey('message-reaction-$emoji')), findsOneWidget);
+      }
+      final menuRect = tester.getRect(
+        find.byKey(const ValueKey('message-menu')),
+      );
+      expect(menuRect.left, greaterThanOrEqualTo(anchor.dx));
+      expect(menuRect.top, greaterThanOrEqualTo(anchor.dy));
+      expect(menuRect.left, greaterThanOrEqualTo(12));
+      expect(menuRect.top, greaterThanOrEqualTo(12));
+      expect(menuRect.right, lessThanOrEqualTo(1000 - 12));
+      expect(menuRect.bottom, lessThanOrEqualTo(800 - 12));
+      expect(menuRect.width, lessThanOrEqualTo(270));
+      expect(menuRect.height, lessThanOrEqualTo(110));
+      expect(
+        tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
+        const Size(34, 34),
+      );
+      expect(
+        tester.getSize(find.byKey(const ValueKey('message-reaction-👍'))),
+        const Size(32, 32),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('message-action-copy')));
+      await tester.pumpAndSettle();
+
+      expect(fixture.clipboard, 'menu-target');
+      expect(find.byKey(const ValueKey('message-menu')), findsNothing);
+      expect(
+        fixture.storedMessages.map((m) => m.msgId),
+        before.map((m) => m.msgId),
+      );
+      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.text('must-stay'), findsOneWidget);
+    });
+  });
+
+  testWidgets('桌面右键浮层的独立快捷表情只更新回应', (tester) async {
+    await _withChat(tester, (fixture) async {
+      await tester.tapAt(
+        _messageMenuAnchor(tester),
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('message-menu')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('message-reaction-👍')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('message-menu')), findsNothing);
+      expect(fixture.storedMessages, hasLength(2));
+      expect(fixture.storedMessages.map((m) => m.text), [
+        'menu-target',
+        'must-stay',
+      ]);
+      final target = fixture.storedMessages.firstWhere(
+        (message) => message.text == 'menu-target',
+      );
+      expect(target.reactions[fixture.engine.identity.deviceId], '👍');
+    });
+  });
+
+  testWidgets('桌面多选进入选择态但不删除或改写消息', (tester) async {
+    await _withChat(tester, (fixture) async {
+      final before = fixture.storedMessages.map((m) => m.text).toList();
+      await _openMessageMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('message-action-select')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已选 1 条'), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.text('must-stay'), findsOneWidget);
+      expect(fixture.storedMessages.map((m) => m.text), before);
+      expect(fixture.storedMessages, hasLength(2));
+    });
+  });
+
+  testWidgets('桌面删除只移除目标消息并保留其他消息', (tester) async {
+    await _withChat(tester, (fixture) async {
+      await _openMessageMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('message-action-delete')));
+      await tester.pumpAndSettle();
+
+      expect(fixture.storedMessages.map((m) => m.text), ['must-stay']);
+      expect(find.text('menu-target'), findsNothing);
+      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byKey(const ValueKey('message-menu')), findsNothing);
+    });
+  });
+
+  testWidgets('移动端紧凑纯图标菜单复制及删除保持正确消息语义', (tester) async {
+    await _withChat(tester, platform: TargetPlatform.android, (fixture) async {
+      await _openMessageMenu(tester);
+
+      final menu = find.byKey(const ValueKey('message-menu'));
+      expect(menu, findsOneWidget);
+      expect(find.text('消息操作'), findsNothing);
+      expect(find.text('常用操作'), findsNothing);
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNWidgets(6),
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(Icon)),
+        findsNWidgets(5),
+      );
+      _expectNoVisibleActionLabels(menu, const ['复制', '转发', '分享', '多选', '删除']);
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(112));
+      expect(
+        tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
+        const Size(42, 42),
+      );
+      expect(
+        tester.getSize(find.byKey(const ValueKey('message-reaction-👍'))),
+        const Size(38, 38),
+      );
+      final copyRect = tester.getRect(
+        find.byKey(const ValueKey('message-action-copy')),
+      );
+      final forwardRect = tester.getRect(
+        find.byKey(const ValueKey('message-action-forward')),
+      );
+      final selectRect = tester.getRect(
+        find.byKey(const ValueKey('message-action-select')),
+      );
+      final deleteRect = tester.getRect(
+        find.byKey(const ValueKey('message-action-delete')),
+      );
+      expect(copyRect.top, moreOrLessEquals(forwardRect.top));
+      expect(copyRect.right, lessThan(forwardRect.left));
+      expect(selectRect.top, moreOrLessEquals(copyRect.top));
+      expect(deleteRect.left, greaterThan(selectRect.left));
+      expect(deleteRect.top, moreOrLessEquals(copyRect.top));
+
+      await tester.tap(find.byKey(const ValueKey('message-action-copy')));
+      await tester.pumpAndSettle();
+      expect(fixture.clipboard, 'menu-target');
+      expect(fixture.storedMessages, hasLength(2));
+      expect(find.text('menu-target'), findsOneWidget);
+
+      await _openMessageMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('message-action-delete')));
+      await tester.pumpAndSettle();
+      expect(fixture.storedMessages.map((m) => m.text), ['must-stay']);
+      expect(find.text('menu-target'), findsNothing);
+      expect(find.text('must-stay'), findsOneWidget);
+    });
+  });
+
+  testWidgets('顶栏更多菜单保留聊天资料和清空确认', (tester) async {
+    await _withChat(tester, (fixture) async {
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      final menu = find.byKey(const ValueKey('chat-menu'));
+      expect(menu, findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-action-info')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('chat-action-clearAll')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(Icon)),
+        findsNWidgets(2),
+      );
+      _expectNoVisibleActionLabels(menu, const ['聊天资料', '清空聊天记录(双端)']);
+      expect(find.text('聊天资料'), findsNothing);
+      expect(tester.getRect(menu).width, lessThanOrEqualTo(150));
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(56));
+
+      await tester.tap(find.byKey(const ValueKey('chat-action-info')));
+      await tester.pumpAndSettle();
+      expect(find.text('设备 ID'), findsOneWidget);
+      expect(find.text('端到端加密'), findsOneWidget);
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('chat-action-clearAll')));
+      await tester.pumpAndSettle();
+      expect(find.text('清空聊天记录?'), findsOneWidget);
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+
+      expect(fixture.storedMessages, hasLength(2));
+      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.text('must-stay'), findsOneWidget);
+    });
+  });
+
+  testWidgets('群聊顶栏更多菜单仍可打开群资料', (tester) async {
+    await _withChat(tester, asGroup: true, (fixture) async {
+      await tester.tap(find.byTooltip('更多'));
+      await tester.pumpAndSettle();
+      final menu = find.byKey(const ValueKey('chat-menu'));
+      expect(menu, findsOneWidget);
+      expect(
+        find.descendant(of: menu, matching: find.byType(Text)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: menu, matching: find.byType(Icon)),
+        findsNWidgets(2),
+      );
+      expect(find.text('群资料'), findsNothing);
+      expect(find.text('聊天资料'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('chat-action-info')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GroupInfoPage), findsOneWidget);
+      expect(find.text('Design group'), findsWidgets);
+      expect(fixture.storedMessages, hasLength(2));
+    });
+  });
+}
+
+void _expectNoVisibleActionLabels(Finder menu, List<String> labels) {
+  for (final label in labels) {
+    expect(find.descendant(of: menu, matching: find.text(label)), findsNothing);
+  }
+}
+
+Offset _messageMenuAnchor(WidgetTester tester) {
+  // SelectableText 的文字区域保留原生选择手势；长按气泡 padding 打开消息菜单。
+  final textRect = tester.getRect(find.text('menu-target'));
+  return Offset(textRect.left - 8, textRect.top - 5);
+}
+
+Future<Offset> _openMessageMenu(WidgetTester tester) async {
+  final anchor = _messageMenuAnchor(tester);
+  await tester.longPressAt(anchor);
+  await tester.pumpAndSettle();
+  return anchor;
+}
+
+Future<void> _withChat(
+  WidgetTester tester,
+  Future<void> Function(_ChatFixture fixture) body, {
+  TargetPlatform platform = TargetPlatform.windows,
+  bool asGroup = false,
+}) async {
+  final fixture = _ChatFixture();
+  await fixture.create(tester, asGroup: asGroup);
+  try {
+    await fixture.pumpChat(tester, platform: platform);
+    await body(fixture);
+  } finally {
+    await fixture.dispose(tester);
+  }
+}
+
+class _ChatFixture {
+  static const _recordChannel = MethodChannel('com.llfbandit.record/messages');
+
+  late final Directory _dirA;
+  late final Directory _dirB;
+  late final LittleLawEngine _a;
+  late final LittleLawEngine engine;
+  late final Peer peer;
+  Group? group;
+  String? clipboard;
+
+  Future<void> create(WidgetTester tester, {required bool asGroup}) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_recordChannel, (_) async => null);
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
+      if (call.method == 'Clipboard.getData') {
+        return <String, dynamic>{'text': clipboard};
+      }
+      return null;
+    });
+    _dirA = Directory.systemTemp.createTempSync('ll_chat_menu_a_');
+    _dirB = Directory.systemTemp.createTempSync('ll_chat_menu_b_');
+    await tester.runAsync(() async {
+      _a = await LittleLawEngine.start(
+        dataDir: _dirA.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer A',
+      );
+      engine = await LittleLawEngine.start(
+        dataDir: _dirB.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer B',
+      );
+    });
+    final token = _a.beginRemoteOffer();
+    engine.acceptRemoteOffer(
+      OobBlob(
+        type: OobBlob.typeOffer,
+        deviceId: _a.identity.deviceId,
+        deviceName: 'Peer A',
+        platform: 'test',
+        fingerprint: _a.identity.fingerprint,
+        token: token,
+      ),
+    );
+    peer = engine.peerById(_a.identity.deviceId)!;
+    if (asGroup) {
+      group = engine.createGroup('Design group', [peer.deviceId]);
+    }
+    final peerId = peer.deviceId;
+    final convId = group != null
+        ? Group.convIdOf(group!.id)
+        : Store.convIdFor(engine.identity.deviceId, peerId);
+    for (final entry in const [('menu-target', 1), ('must-stay', 2)]) {
+      final inserted = engine.store.insertMessage(
+        Message(
+          msgId: 'chat-menu-${entry.$2}',
+          convId: convId,
+          senderId: peerId,
+          lamport: entry.$2,
+          createdAtMs: entry.$2 * 1000,
+          kind: Message.kindText,
+          text: entry.$1,
+        ),
+      );
+      expect(inserted, isTrue);
+    }
+    activeEngine = engine;
+    activeChatKey = null;
+  }
+
+  Future<void> pumpChat(
+    WidgetTester tester, {
+    required TargetPlatform platform,
+  }) async {
+    final mobile = platform == TargetPlatform.android;
+    tester.view.physicalSize = mobile
+        ? const Size(390, 844)
+        : const Size(1000, 800);
+    tester.view.devicePixelRatio = 1;
+    final theme = GlassThemeFactory.build(
+      Skins.melon,
+      Brightness.light,
+    ).copyWith(platform: platform);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: ChatPage(peer: peer, engine: engine, group: group),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('menu-target'), findsOneWidget);
+    expect(find.text('must-stay'), findsOneWidget);
+  }
+
+  List<Message> get storedMessages => group != null
+      ? engine.loadGroupMessages(group!.id)
+      : engine.loadMessages(peer.deviceId);
+
+  Future<void> dispose(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    tester.view.reset();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      _recordChannel,
+      null,
+    );
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      null,
+    );
+    activeEngine = null;
+    activeChatKey = null;
+    await tester.runAsync(() async {
+      await _a.dispose();
+      await engine.dispose();
+    });
+    try {
+      _dirA.deleteSync(recursive: true);
+      _dirB.deleteSync(recursive: true);
+    } catch (_) {}
+  }
+}

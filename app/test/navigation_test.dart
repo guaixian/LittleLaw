@@ -1,0 +1,195 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:littlelaw/adaptive_shell.dart';
+import 'package:littlelaw/i18n.dart';
+import 'package:littlelaw/globals.dart';
+import 'package:littlelaw/main.dart';
+import 'package:littlelaw/messages_page.dart';
+import 'package:littlelaw/webrtc_link.dart';
+import 'package:littlelaw/widgets/glass.dart';
+import 'package:littlelaw_core/littlelaw_core.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('主导航为首页、发现、联系人、设置，未读数只在首页入口', () {
+    final items = mainNavItems(7);
+    expect(items.map((item) => item.label), ['首页', '发现', '联系人', '设置']);
+    expect(items.first.count, 7);
+    expect(items.skip(1).every((item) => item.count == 0), isTrue);
+    expect(items.any((item) => item.label == L10n.t('nav.connect')), isFalse);
+  });
+
+  testWidgets('首页从空态进入联系人，并显示最新消息与未读角标', (tester) async {
+    final dirA = Directory.systemTemp.createTempSync('ll_messages_a_');
+    final dirB = Directory.systemTemp.createTempSync('ll_messages_b_');
+    late LittleLawEngine a;
+    late LittleLawEngine b;
+    await tester.runAsync(() async {
+      a = await LittleLawEngine.start(
+        dataDir: dirA.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer A',
+      );
+      b = await LittleLawEngine.start(
+        dataDir: dirB.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer B',
+      );
+    });
+    var openedContacts = 0;
+    try {
+      final token = a.beginRemoteOffer();
+      b.acceptRemoteOffer(
+        OobBlob(
+          type: OobBlob.typeOffer,
+          deviceId: a.identity.deviceId,
+          deviceName: 'Peer A',
+          platform: 'windows',
+          fingerprint: a.identity.fingerprint,
+          token: token,
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MessagesPage(
+              engine: b,
+              onOpenContacts: () => openedContacts++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(L10n.t('nav.home')), findsOneWidget);
+      expect(find.text(L10n.t('messages.emptyTitle')), findsOneWidget);
+      await tester.tap(find.text(L10n.t('messages.openContacts')));
+      expect(openedContacts, 1);
+
+      final peerId = a.identity.deviceId;
+      final message = Message(
+        msgId: 'latest-message',
+        convId: Store.convIdFor(b.identity.deviceId, peerId),
+        senderId: peerId,
+        lamport: 1,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        kind: Message.kindText,
+        text: 'latest hello',
+      );
+      b.store.insertMessage(message);
+      b.sync.emitLocal(MessageAdded(peerId, message));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Peer A'), findsOneWidget);
+      expect(find.text('latest hello'), findsOneWidget);
+      expect(
+        tester.widgetList<GlassBadge>(find.byType(GlassBadge)).single.count,
+        1,
+      );
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() async {
+        await a.dispose();
+        await b.dispose();
+      });
+      try {
+        dirA.deleteSync(recursive: true);
+        dirB.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  });
+
+  testWidgets('发现页右上角加号打开原连接功能二级页', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('ll_contacts_');
+    late LittleLawEngine engine;
+    await tester.runAsync(() async {
+      engine = await LittleLawEngine.start(
+        dataDir: dir.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Contacts test',
+      );
+    });
+    rtcManager = WebRtcLinkManager(engine: engine);
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: DevicesPage(engine: engine)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(L10n.t('nav.discovery')), findsOneWidget);
+      await tester.tap(find.byTooltip(L10n.t('contacts.add')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(find.byType(ConnectPage), findsOneWidget);
+      expect(find.text('添加连接'), findsOneWidget);
+      expect(find.text(L10n.t('connect.qr')), findsOneWidget);
+      expect(find.text(L10n.t('connect.hotspot')), findsOneWidget);
+      expect(find.text(L10n.t('connect.remote')), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      final rtc = rtcManager;
+      rtcManager = null;
+      await tester.runAsync(() async {
+        await rtc?.dispose();
+        await engine.dispose();
+      });
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  });
+
+  testWidgets('桌面左侧分别进入发现与联系人，设置有独立入口', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final dir = Directory.systemTemp.createTempSync('ll_desktop_contacts_');
+    late LittleLawEngine engine;
+    await tester.runAsync(() async {
+      engine = await LittleLawEngine.start(
+        dataDir: dir.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Desktop contacts',
+      );
+    });
+    activeEngine = engine;
+    try {
+      await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
+      expect(find.byTooltip(L10n.t('nav.home')), findsOneWidget);
+      expect(find.byTooltip(L10n.t('nav.discovery')), findsOneWidget);
+      expect(find.byTooltip(L10n.t('nav.contacts')), findsOneWidget);
+      expect(find.byTooltip(L10n.t('nav.settings')), findsOneWidget);
+
+      await tester.tap(find.byTooltip(L10n.t('nav.discovery')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(DevicesPage), findsOneWidget);
+      expect(find.byType(ContactsPage), findsNothing);
+      expect(find.byType(ConnectPage), findsNothing);
+
+      await tester.tap(find.byTooltip(L10n.t('nav.contacts')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(ContactsPage), findsOneWidget);
+      expect(find.text(L10n.t('devices.nearby')), findsNothing);
+      expect(find.byType(ConnectPage), findsNothing);
+      expect(find.byTooltip(L10n.t('nav.connect')), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      activeEngine = null;
+      await tester.runAsync(() => engine.dispose());
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  });
+}

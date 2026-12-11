@@ -52,6 +52,7 @@ class ChatPage extends StatefulWidget {
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
+  final _chatMenuButtonKey = GlobalKey();
   final _subscriptions = <StreamSubscription>[];
 
   List<Message> _messages = [];
@@ -592,6 +593,14 @@ class _ChatPageState extends State<ChatPage> {
   static bool get _isDesktopPlatform =>
       Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
+  /// 菜单按当前主题平台适配；ThemeData.platform 也让桌面/移动布局可独立测试。
+  bool _usesDesktopMenus(BuildContext context) {
+    final platform = Theme.of(context).platform;
+    return platform == TargetPlatform.windows ||
+        platform == TargetPlatform.macOS ||
+        platform == TargetPlatform.linux;
+  }
+
   /// 桌面输入框右键菜单:粘贴(统一入口)。
   Widget _pasteContextMenu(BuildContext ctx, EditableTextState editable) {
     return AdaptiveTextSelectionToolbar.buttonItems(
@@ -761,292 +770,188 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
-  /// 长按/右键菜单:
-  ///  - 桌面(含嵌入三栏):跟随光标的标准上下文菜单(Windows/macOS 用户
-  ///    预期),不再用"流内嵌工具栏"(把消息往下推、固定靠左、第二排
-  ///    还要横向滚动)。
-  ///  - 移动端:底部操作面板(表情一排 + 固定栅格功能按钮)。
+  /// 长按/右键菜单共享同一份 action model 与执行入口，避免桌面和移动端
+  /// 的功能可见性、操作语义逐渐漂移。桌面是跟随光标的玻璃浮层，移动端是
+  /// 精简底部面板；两者都只负责发出命令，不直接操作消息。
   void _showMessageMenu(Message m, Offset position) {
-    if (_isDesktopPlatform) {
-      unawaited(_showDesktopMenu(m, position));
-      return;
-    }
-    unawaited(
-      showGlassSheet<void>(context, builder: (sctx) => _messageSheet(sctx, m)),
-    );
+    unawaited(_presentMessageMenu(m, position));
   }
 
-  /// 桌面标准上下文菜单:首行快捷表情 + 列表式功能项(图标+文字左对齐)。
-  Future<void> _showDesktopMenu(Message m, Offset position) async {
-    final p = GlassPalette.of(context);
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final size = overlay.size;
-    final action = await showMenu<String>(
-      context: context,
-      position: RelativeRect.fromLTRB(
-        position.dx.clamp(0, size.width - 220),
-        position.dy.clamp(0, size.height - 380),
-        24,
-        24,
-      ),
-      constraints: const BoxConstraints(minWidth: 210),
-      items: [
-        // 快捷表情行(视觉与功能行分隔)。
-        PopupMenuItem<String>(
-          padding: EdgeInsets.zero,
-          enabled: false,
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 4),
-            decoration: BoxDecoration(
-              color: p.fieldFill,
-              borderRadius: BorderRadius.circular(10),
+  Future<void> _presentMessageMenu(Message m, Offset position) async {
+    final actions = _messageActionsFor(m);
+    final command = _usesDesktopMenus(context)
+        ? await _showFloatingMenu<_MessageMenuCommand>(
+            anchor: position,
+            child: _DesktopMessageMenu(
+              actions: actions,
+              reactions: _quickReactions,
+              onAction: (action) =>
+                  Navigator.of(context).pop(_MessageMenuCommand.action(action)),
+              onReaction: (emoji) => Navigator.of(
+                context,
+              ).pop(_MessageMenuCommand.reaction(emoji)),
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                for (final emoji in _quickReactions)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      Navigator.of(context).pop();
-                      _react(m, emoji);
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(6),
-                      child: Text(emoji, style: const TextStyle(fontSize: 19)),
-                    ),
-                  ),
-              ],
+          )
+        : await showGlassSheet<_MessageMenuCommand>(
+            context,
+            builder: (sheetContext) => _MobileMessageMenu(
+              actions: actions,
+              reactions: _quickReactions,
+              onAction: (action) => Navigator.of(
+                sheetContext,
+              ).pop(_MessageMenuCommand.action(action)),
+              onReaction: (emoji) => Navigator.of(
+                sheetContext,
+              ).pop(_MessageMenuCommand.reaction(emoji)),
             ),
-          ),
+          );
+    if (command == null || !mounted) return;
+    final emoji = command.emoji;
+    if (emoji != null) {
+      _react(m, emoji);
+      return;
+    }
+    await _performMessageAction(m, command.action!);
+  }
+
+  /// 动作列表是唯一事实来源：桌面和移动纯图标布局都消费它。
+  List<_MenuAction<_MessageActionId>> _messageActionsFor(Message m) {
+    final text = m.kind == Message.kindText;
+    final fileReady =
+        Message.hasFilePayload(m.kind) && m.fileState == Message.fileStateDone;
+    return [
+      if (text)
+        _MenuAction(
+          id: _MessageActionId.copy,
+          label: L10n.t('chat.copy'),
+          icon: Icons.content_copy_outlined,
+          section: _MenuSection.common,
         ),
-        if (m.kind == Message.kindText)
-          _menuItem('copy', Icons.content_copy_outlined, '复制'),
-        if (Message.hasFilePayload(m.kind) &&
-            m.fileState == Message.fileStateDone)
-          _menuItem('open', Icons.open_in_new, '打开'),
-        if (m.kind == Message.kindText ||
-            (Message.hasFilePayload(m.kind) &&
-                m.fileState == Message.fileStateDone)) ...[
-          _menuItem('forward', Icons.shortcut, '转发'),
-          _menuItem('share', Icons.share_outlined, '分享'),
-        ],
-        if (Message.hasFilePayload(m.kind) &&
-            m.fileState == Message.fileStateDone &&
-            _isDesktopPlatform)
-          _menuItem('reveal', Icons.folder_open_outlined, '在文件夹中显示'),
-        if (Message.hasFilePayload(m.kind) &&
-            m.fileState == Message.fileStateDone &&
-            Platform.isAndroid)
-          _menuItem('openWith', Icons.open_in_new, '其他应用打开'),
-        _menuItem('select', Icons.checklist_outlined, '多选'),
-        _menuItem('delete', Icons.delete_outline, '删除', color: p.critical),
+      if (fileReady)
+        _MenuAction(
+          id: _MessageActionId.open,
+          label: L10n.t('chat.open'),
+          icon: Icons.open_in_new_rounded,
+          section: _MenuSection.common,
+        ),
+      if (fileReady && _usesDesktopMenus(context))
+        _MenuAction(
+          id: _MessageActionId.reveal,
+          label: L10n.t('chat.reveal'),
+          icon: Icons.folder_open_outlined,
+          section: _MenuSection.common,
+        ),
+      if (fileReady && Platform.isAndroid)
+        _MenuAction(
+          id: _MessageActionId.openWith,
+          label: L10n.t('chat.openWith'),
+          icon: Icons.launch_rounded,
+          section: _MenuSection.common,
+        ),
+      if (text || fileReady) ...[
+        _MenuAction(
+          id: _MessageActionId.forward,
+          label: L10n.t('chat.forward'),
+          icon: Icons.shortcut_rounded,
+          section: _MenuSection.sharing,
+        ),
+        _MenuAction(
+          id: _MessageActionId.share,
+          label: L10n.t('chat.share'),
+          icon: Icons.ios_share_rounded,
+          section: _MenuSection.sharing,
+        ),
       ],
-    );
-    if (action == null || !mounted) return;
+      _MenuAction(
+        id: _MessageActionId.select,
+        label: L10n.t('chat.multiSelect'),
+        icon: Icons.checklist_outlined,
+        section: _MenuSection.management,
+      ),
+      _MenuAction(
+        id: _MessageActionId.delete,
+        label: L10n.t('common.delete'),
+        icon: Icons.delete_outline_rounded,
+        section: _MenuSection.danger,
+        destructive: true,
+      ),
+    ];
+  }
+
+  Future<void> _performMessageAction(Message m, _MessageActionId action) async {
     switch (action) {
-      case 'copy':
+      case _MessageActionId.copy:
         _copyMessage(m);
-      case 'open':
+        return;
+      case _MessageActionId.open:
         _openMessage(m);
-      case 'forward':
+        return;
+      case _MessageActionId.forward:
         if (m.kind == Message.kindText) {
-          showForwardPicker(widget.engine, text: m.text);
+          await showForwardPicker(widget.engine, text: m.text);
         } else {
           final plain = await _plainPathOf(m);
-          if (plain != null) showForwardPicker(widget.engine, filePath: plain);
+          if (plain != null) {
+            await showForwardPicker(widget.engine, filePath: plain);
+          }
         }
-      case 'share':
+        return;
+      case _MessageActionId.share:
         if (m.kind == Message.kindText) {
           await ShareOut.shareText(m.text);
         } else {
           final plain = await _plainPathOf(m);
           if (plain != null) await ShareOut.shareFile(plain);
         }
-      case 'reveal':
+        return;
+      case _MessageActionId.reveal:
         final plain = await _plainPathOf(m);
         if (plain != null) await ShareOut.revealInFolder(plain);
-      case 'openWith':
+        return;
+      case _MessageActionId.openWith:
         final plain = await _plainPathOf(m);
         if (plain != null) await ShareOut.openWithOther(plain);
-      case 'select':
-        setState(() {
-          if (!_selecting) _toggleSelect(m.msgId);
-        });
-      case 'delete':
+        return;
+      case _MessageActionId.select:
+        if (!_selecting) _toggleSelect(m.msgId);
+        return;
+      case _MessageActionId.delete:
         _isGroup
-            ? widget.engine.deleteGroupMessages(_convKey, [m.msgId])
-            : widget.engine.deleteMessages(_convKey, [m.msgId]);
+            ? await widget.engine.deleteGroupMessages(_convKey, [m.msgId])
+            : await widget.engine.deleteMessages(_convKey, [m.msgId]);
+        return;
     }
   }
 
-  PopupMenuItem<String> _menuItem(
-    String value,
-    IconData icon,
-    String label, {
-    Color? color,
+  /// 顶栏更多菜单在桌面锚定按钮，在移动端使用同一内容的底部面板。
+  Future<T?> _showFloatingMenu<T>({
+    required Offset anchor,
+    required Widget child,
+    bool alignEnd = false,
   }) {
-    return PopupMenuItem<String>(
-      value: value,
-      height: 42,
-      child: Row(
-        children: [
-          Icon(icon, size: 18, color: color),
-          const SizedBox(width: 10),
-          Text(label, style: TextStyle(color: color, fontSize: 13.5)),
-        ],
+    return showGeneralDialog<T>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (_, _, _) => CustomSingleChildLayout(
+        delegate: _FloatingMenuLayoutDelegate(anchor, alignEnd: alignEnd),
+        child: Material(type: MaterialType.transparency, child: child),
       ),
-    );
-  }
-
-  /// 移动端底部操作面板:第一排表情,下方固定栅格功能按钮(每行 4 个,
-  /// 不足留空——同一功能在不同消息上位置固定,肌肉记忆有效)。
-  Widget _messageSheet(BuildContext sctx, Message m) {
-    final p = GlassPalette.of(sctx);
-    void close() => Navigator.of(sctx).pop();
-    // 功能项构建(与桌面菜单同源语义;图标统一 Material outlined 家族)。
-    final entries = <(_SheetEntry, VoidCallback)>[
-      if (m.kind == Message.kindText)
-        (
-          _SheetEntry(Icons.content_copy_outlined, L10n.t('chat.copy')),
-          () => _copyMessage(m),
-        ),
-      if (Message.hasFilePayload(m.kind) &&
-          m.fileState == Message.fileStateDone)
-        (
-          _SheetEntry(Icons.open_in_new, L10n.t('chat.open')),
-          () => _openMessage(m),
-        ),
-      if (m.kind == Message.kindText ||
-          (Message.hasFilePayload(m.kind) &&
-              m.fileState == Message.fileStateDone))
-        (
-          _SheetEntry(Icons.shortcut, L10n.t('chat.forward')),
-          () async {
-            if (m.kind == Message.kindText) {
-              showForwardPicker(widget.engine, text: m.text);
-            } else {
-              final plain = await _plainPathOf(m);
-              if (plain != null) {
-                showForwardPicker(widget.engine, filePath: plain);
-              }
-            }
-          },
-        ),
-      // 文本分享入口(与桌面一致;旧版外层条件只放行文件消息,
-      // 内层文本分支是永远走不到的死代码)。
-      if (m.kind == Message.kindText ||
-          (Message.hasFilePayload(m.kind) &&
-              m.fileState == Message.fileStateDone))
-        (
-          _SheetEntry(Icons.share_outlined, L10n.t('chat.share')),
-          () async {
-            if (m.kind == Message.kindText) {
-              await ShareOut.shareText(m.text);
-            } else {
-              final plain = await _plainPathOf(m);
-              if (plain != null) await ShareOut.shareFile(plain);
-            }
-          },
-        ),
-      if (Message.hasFilePayload(m.kind) &&
-          m.fileState == Message.fileStateDone &&
-          Platform.isAndroid)
-        (
-          _SheetEntry(Icons.open_in_new, L10n.t('chat.openWith')),
-          () async {
-            final plain = await _plainPathOf(m);
-            if (plain != null) await ShareOut.openWithOther(plain);
-          },
-        ),
-      (
-        _SheetEntry(Icons.checklist_outlined, L10n.t('chat.multiSelect')),
-        () {
-          if (!_selecting) _toggleSelect(m.msgId);
-        },
-      ),
-      (
-        _SheetEntry(
-          Icons.delete_outline,
-          L10n.t('common.delete'),
-          color: p.critical,
-        ),
-        () => _isGroup
-            ? widget.engine.deleteGroupMessages(_convKey, [m.msgId])
-            : widget.engine.deleteMessages(_convKey, [m.msgId]),
-      ),
-    ];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 2, 6, 2),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 第一排:快捷表情(统一容器底色,与功能行视觉分隔)。
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              for (final emoji in _quickReactions)
-                InkWell(
-                  borderRadius: BorderRadius.circular(24),
-                  onTap: () {
-                    _react(m, emoji);
-                    close();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.all(10),
-                    child: Text(emoji, style: const TextStyle(fontSize: 26)),
-                  ),
-                ),
-            ],
+      transitionBuilder: (_, animation, _, menu) {
+        final curved = CurvedAnimation(
+          parent: animation,
+          curve: Curves.easeOutCubic,
+        );
+        return FadeTransition(
+          opacity: curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.97, end: 1).animate(curved),
+            child: menu,
           ),
-          const Divider(height: 20, indent: 12, endIndent: 12),
-          // 固定栅格:每行 4 个,不足留空位。
-          for (var r = 0; r * 4 < entries.length; r++)
-            Row(
-              children: [
-                for (var c = 0; c < 4; c++)
-                  r * 4 + c < entries.length
-                      ? Expanded(
-                          child: _sheetAction(
-                            sctx,
-                            entries[r * 4 + c].$1,
-                            entries[r * 4 + c].$2,
-                          ),
-                        )
-                      : const Expanded(child: SizedBox(height: 64)),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sheetAction(
-    BuildContext sctx,
-    _SheetEntry entry,
-    VoidCallback onTap,
-  ) {
-    final p = GlassPalette.of(sctx);
-    final fg = entry.color ?? p.textPrimary;
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(entry.icon, size: 22, color: fg),
-            const SizedBox(height: 4),
-            Text(
-              entry.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: GlassText.caption2(p).copyWith(color: fg),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -1262,6 +1167,7 @@ class _ChatPageState extends State<ChatPage> {
             },
           ),
         GlassIconButton(
+          key: _chatMenuButtonKey,
           icon: Icons.more_horiz_rounded,
           tooltip: '更多',
           size: 40,
@@ -1273,30 +1179,129 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   void _chatMenu() {
-    final p = GlassPalette.of(context);
-    showGlassSheet<void>(
-      context,
-      builder: (ctx) => GlassActionSheet(
-        title: _isGroup ? widget.group!.name : widget.peer.deviceName,
-        actions: [
-          if (_isGroup)
-            GlassSheetAction(
-              label: L10n.t('group.info'),
-              icon: Icons.info_outline_rounded,
-              onTap: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => GroupInfoPage(
-                    engine: widget.engine,
-                    groupId: widget.group!.id,
-                  ),
-                ),
-              ),
+    unawaited(_presentChatMenu());
+  }
+
+  Future<void> _presentChatMenu() async {
+    final group = widget.group;
+    final actions = <_MenuAction<_ChatActionId>>[
+      _MenuAction(
+        id: _ChatActionId.info,
+        label: group != null ? L10n.t('group.info') : '聊天资料',
+        icon: group != null
+            ? Icons.groups_outlined
+            : Icons.person_outline_rounded,
+        section: _MenuSection.common,
+      ),
+      _MenuAction(
+        id: _ChatActionId.clearAll,
+        label: L10n.t('chat.clearAll'),
+        icon: Icons.delete_sweep_outlined,
+        section: _MenuSection.danger,
+        destructive: true,
+      ),
+    ];
+
+    _ChatActionId? action;
+    if (_usesDesktopMenus(context)) {
+      final button = _chatMenuButtonKey.currentContext;
+      final box = button?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) return;
+      final anchor = box.localToGlobal(Offset(box.size.width, box.size.height));
+      action = await _showFloatingMenu<_ChatActionId>(
+        anchor: anchor,
+        alignEnd: true,
+        child: _ChatMenuContent(
+          actions: actions,
+          floating: true,
+          onAction: (value) => Navigator.of(context).pop(value),
+        ),
+      );
+    } else {
+      action = await showGlassSheet<_ChatActionId>(
+        context,
+        builder: (sheetContext) => _ChatMenuContent(
+          actions: actions,
+          onAction: (value) => Navigator.of(sheetContext).pop(value),
+        ),
+      );
+    }
+    if (action == null || !mounted) return;
+    switch (action) {
+      case _ChatActionId.info:
+        if (group != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) =>
+                  GroupInfoPage(engine: widget.engine, groupId: group.id),
             ),
-          GlassSheetAction(
-            label: L10n.t('chat.clearAll'),
-            icon: Icons.delete_sweep_outlined,
-            color: p.critical,
-            onTap: _confirmClearAll,
+          );
+        } else {
+          await _showDirectChatInfo();
+        }
+        return;
+      case _ChatActionId.clearAll:
+        await _confirmClearAll();
+        return;
+    }
+  }
+
+  Future<void> _showDirectChatInfo() {
+    final p = GlassPalette.of(context);
+    final peer = widget.peer;
+    final avatarImage = Avatars.imageOf(widget.engine, peerId: peer.deviceId);
+    return showGlassSheet<void>(
+      context,
+      builder: (sheetContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleAvatar(
+            radius: 28,
+            backgroundColor: p.accentTint,
+            backgroundImage: avatarImage,
+            child: avatarImage == null
+                ? Icon(
+                    peer.platform == 'android' || peer.platform == 'ios'
+                        ? Icons.smartphone
+                        : Icons.computer_outlined,
+                    color: p.accent,
+                  )
+                : null,
+          ),
+          const SizedBox(height: GlassSpace.sm),
+          Text(
+            peer.deviceName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: GlassText.title3(p),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            _online ? L10n.t('common.online') : L10n.t('chat.offlineHint'),
+            style: GlassText.caption(p),
+          ),
+          const SizedBox(height: GlassSpace.md),
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.fingerprint, color: p.accent),
+            title: const Text('设备 ID'),
+            subtitle: Text(
+              peer.deviceId,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.lock_outline_rounded, color: p.accent),
+            title: const Text('端到端加密'),
+            subtitle: const Text('消息与文件只存储在彼此设备上'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(sheetContext).pop(),
+            child: Text(L10n.t('common.done')),
           ),
         ],
       ),
@@ -1756,16 +1761,381 @@ class _ChatPageState extends State<ChatPage> {
 }
 
 // ---------------------------------------------------------------------------
-// 时间分隔条
+// 菜单共享模型与轻量玻璃组件
 // ---------------------------------------------------------------------------
 
-/// 移动端操作面板的功能项描述(图标统一 Material outlined 家族)。
-class _SheetEntry {
-  _SheetEntry(this.icon, this.label, {this.color});
-  final IconData icon;
-  final String label;
-  final Color? color;
+enum _MessageActionId {
+  copy,
+  open,
+  forward,
+  share,
+  reveal,
+  openWith,
+  select,
+  delete,
 }
+
+enum _ChatActionId { info, clearAll }
+
+enum _MenuSection { common, sharing, management, danger }
+
+class _MenuAction<T> {
+  const _MenuAction({
+    required this.id,
+    required this.label,
+    required this.icon,
+    required this.section,
+    this.destructive = false,
+  });
+
+  final T id;
+  final String label;
+  final IconData icon;
+  final _MenuSection section;
+  final bool destructive;
+}
+
+class _MessageMenuCommand {
+  const _MessageMenuCommand.action(this.action) : emoji = null;
+  const _MessageMenuCommand.reaction(this.emoji) : action = null;
+
+  final _MessageActionId? action;
+  final String? emoji;
+}
+
+/// 计算浮层位置：优先从光标右下方展开，边缘处翻转并始终留出 12px 安全边距。
+class _FloatingMenuLayoutDelegate extends SingleChildLayoutDelegate {
+  const _FloatingMenuLayoutDelegate(this.anchor, {this.alignEnd = false});
+
+  final Offset anchor;
+  final bool alignEnd;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    return BoxConstraints(
+      maxWidth: (constraints.maxWidth - 24).clamp(0.0, double.infinity),
+      maxHeight: (constraints.maxHeight - 24).clamp(0.0, double.infinity),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    const margin = 12.0;
+    final maxLeft = (size.width - childSize.width - margin)
+        .clamp(margin, double.infinity)
+        .toDouble();
+    final maxTop = (size.height - childSize.height - margin)
+        .clamp(margin, double.infinity)
+        .toDouble();
+    var left = alignEnd ? anchor.dx - childSize.width : anchor.dx + 8;
+    var top = anchor.dy + 8;
+    if (left > maxLeft) left = anchor.dx - childSize.width - 8;
+    if (left < margin) left = alignEnd ? anchor.dx + 8 : left;
+    if (top > maxTop) top = anchor.dy - childSize.height - 8;
+    return Offset(left.clamp(margin, maxLeft), top.clamp(margin, maxTop));
+  }
+
+  @override
+  bool shouldRelayout(_FloatingMenuLayoutDelegate oldDelegate) {
+    return anchor != oldDelegate.anchor || alignEnd != oldDelegate.alignEnd;
+  }
+}
+
+class _DesktopMessageMenu extends StatelessWidget {
+  const _DesktopMessageMenu({
+    required this.actions,
+    required this.reactions,
+    required this.onAction,
+    required this.onReaction,
+  });
+
+  final List<_MenuAction<_MessageActionId>> actions;
+  final List<String> reactions;
+  final ValueChanged<_MessageActionId> onAction;
+  final ValueChanged<String> onReaction;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    return GlassContainer(
+      key: const ValueKey('message-menu'),
+      width: 264,
+      radius: 20,
+      blur: true,
+      padding: const EdgeInsets.all(8),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _QuickReactionRow(
+              reactions: reactions,
+              onSelected: onReaction,
+              buttonSize: 32,
+              fontSize: 19,
+            ),
+            Divider(height: 12, thickness: 0.7, color: p.separator),
+            _MessageActionIcons(
+              actions: actions,
+              onSelected: onAction,
+              compact: true,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileMessageMenu extends StatelessWidget {
+  const _MobileMessageMenu({
+    required this.actions,
+    required this.reactions,
+    required this.onAction,
+    required this.onReaction,
+  });
+
+  final List<_MenuAction<_MessageActionId>> actions;
+  final List<String> reactions;
+  final ValueChanged<_MessageActionId> onAction;
+  final ValueChanged<String> onReaction;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    return Padding(
+      key: const ValueKey('message-menu'),
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _QuickReactionRow(
+            reactions: reactions,
+            onSelected: onReaction,
+            buttonSize: 38,
+            fontSize: 22,
+          ),
+          Divider(height: 14, thickness: 0.7, color: p.separator),
+          _MessageActionIcons(actions: actions, onSelected: onAction),
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickReactionRow extends StatelessWidget {
+  const _QuickReactionRow({
+    required this.reactions,
+    required this.onSelected,
+    required this.buttonSize,
+    required this.fontSize,
+  });
+
+  final List<String> reactions;
+  final ValueChanged<String> onSelected;
+  final double buttonSize;
+  final double fontSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        for (final emoji in reactions)
+          SizedBox(
+            key: ValueKey('message-reaction-$emoji'),
+            width: buttonSize,
+            height: buttonSize,
+            child: Semantics(
+              button: true,
+              label: '回应 $emoji',
+              child: Tooltip(
+                message: '回应 $emoji',
+                child: InkResponse(
+                  onTap: () => onSelected(emoji),
+                  radius: buttonSize / 2,
+                  containedInkWell: true,
+                  highlightShape: BoxShape.circle,
+                  child: Center(
+                    child: Text(emoji, style: TextStyle(fontSize: fontSize)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 同一动作流用于桌面和移动端；空间不足时普通图标自动换成第二排。
+class _MessageActionIcons extends StatelessWidget {
+  const _MessageActionIcons({
+    required this.actions,
+    required this.onSelected,
+    this.compact = false,
+  });
+
+  final List<_MenuAction<_MessageActionId>> actions;
+  final ValueChanged<_MessageActionId> onSelected;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 2,
+            runSpacing: 2,
+            children: [
+              for (final action in actions.where((entry) => !entry.destructive))
+                _MenuIconTile(
+                  key: ValueKey('message-action-${action.id.name}'),
+                  action: action,
+                  compact: compact,
+                  onSelected: onSelected,
+                ),
+            ],
+          ),
+        ),
+        for (final action in actions.where((entry) => entry.destructive)) ...[
+          Container(
+            key: const ValueKey('message-danger-divider'),
+            width: 1,
+            height: compact ? 24 : 28,
+            margin: const EdgeInsets.symmetric(horizontal: 5),
+            color: p.critical.withValues(alpha: 0.34),
+          ),
+          _MenuIconTile(
+            key: ValueKey('message-action-${action.id.name}'),
+            action: action,
+            compact: compact,
+            onSelected: onSelected,
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// 纯图标按钮：文字仅用于 Tooltip 与无障碍语义，不作为可见标签渲染。
+class _MenuIconTile<T> extends StatelessWidget {
+  const _MenuIconTile({
+    super.key,
+    required this.action,
+    required this.onSelected,
+    this.compact = false,
+  });
+
+  final _MenuAction<T> action;
+  final ValueChanged<T> onSelected;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    final size = compact ? 34.0 : 42.0;
+    return Semantics(
+      button: true,
+      label: action.label,
+      child: Tooltip(
+        message: action.label,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => onSelected(action.id),
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Icon(
+              action.icon,
+              size: compact ? 19 : 22,
+              color: action.destructive ? p.critical : p.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChatMenuContent extends StatelessWidget {
+  const _ChatMenuContent({
+    required this.actions,
+    required this.onAction,
+    this.floating = false,
+  });
+
+  final List<_MenuAction<_ChatActionId>> actions;
+  final ValueChanged<_ChatActionId> onAction;
+  final bool floating;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        for (final action in actions.where((entry) => !entry.destructive))
+          _MenuIconTile(
+            key: ValueKey('chat-action-${action.id.name}'),
+            action: action,
+            compact: floating,
+            onSelected: onAction,
+          ),
+        for (final action in actions.where((entry) => entry.destructive)) ...[
+          Container(
+            key: const ValueKey('chat-danger-divider'),
+            width: 1,
+            height: floating ? 24 : 28,
+            margin: const EdgeInsets.symmetric(horizontal: 6),
+            color: p.critical.withValues(alpha: 0.34),
+          ),
+          _MenuIconTile(
+            key: ValueKey('chat-action-${action.id.name}'),
+            action: action,
+            compact: floating,
+            onSelected: onAction,
+          ),
+        ],
+      ],
+    );
+    if (!floating) {
+      return Padding(
+        key: const ValueKey('chat-menu'),
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Align(
+          alignment: Alignment.center,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: content,
+        ),
+      );
+    }
+    return GlassContainer(
+      key: const ValueKey('chat-menu'),
+      width: 142,
+      radius: 18,
+      blur: true,
+      padding: const EdgeInsets.all(7),
+      child: Align(
+        alignment: Alignment.center,
+        widthFactor: 1,
+        heightFactor: 1,
+        child: content,
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 时间分隔条
+// ---------------------------------------------------------------------------
 
 class _TimeDivider extends StatelessWidget {
   const _TimeDivider({required this.ms});
