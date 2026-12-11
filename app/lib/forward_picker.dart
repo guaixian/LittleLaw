@@ -41,9 +41,10 @@ Future<void> showForwardPicker(
     ?text,
     ...?texts,
   ];
-  return showGlassSheet<void>(
-    ctx,
-    builder: (sheetCtx) => SizedBox(
+  return showGlassDialog<void>(
+    context: ctx,
+    width: 400,
+    builder: (dialogCtx) => SizedBox(
       height: 440,
       child: _ForwardSheet(
         engine: engine,
@@ -52,7 +53,7 @@ Future<void> showForwardPicker(
             allTexts.length > 1 ? allTexts.sublist(1) : const <String>[],
         filePaths: files.isEmpty ? null : files,
         controller: ScrollController(),
-        onClose: () => Navigator.of(sheetCtx).pop(),
+        onClose: () => Navigator.of(dialogCtx).pop(),
       ),
     ),
   );

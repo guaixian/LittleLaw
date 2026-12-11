@@ -771,40 +771,29 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 长按/右键菜单共享同一份 action model 与执行入口，避免桌面和移动端
-  /// 的功能可见性、操作语义逐渐漂移。桌面是跟随光标的玻璃浮层，移动端是
-  /// 精简底部面板；两者都只负责发出命令，不直接操作消息。
+  /// 的功能可见性、操作语义逐渐漂移。桌面和移动端都是贴着消息气泡弹出的
+  /// 玻璃浮层（微信式浮动工具栏），不再从屏幕底部滑出；浮层只发出命令，
+  /// 不直接操作消息。
   void _showMessageMenu(Message m, Offset position) {
     unawaited(_presentMessageMenu(m, position));
   }
 
   Future<void> _presentMessageMenu(Message m, Offset position) async {
     final actions = _messageActionsFor(m);
-    final command = _usesDesktopMenus(context)
-        ? await _showFloatingMenu<_MessageMenuCommand>(
-            anchor: position,
-            child: _DesktopMessageMenu(
-              actions: actions,
-              reactions: _quickReactions,
-              onAction: (action) =>
-                  Navigator.of(context).pop(_MessageMenuCommand.action(action)),
-              onReaction: (emoji) => Navigator.of(
-                context,
-              ).pop(_MessageMenuCommand.reaction(emoji)),
-            ),
-          )
-        : await showGlassSheet<_MessageMenuCommand>(
-            context,
-            builder: (sheetContext) => _MobileMessageMenu(
-              actions: actions,
-              reactions: _quickReactions,
-              onAction: (action) => Navigator.of(
-                sheetContext,
-              ).pop(_MessageMenuCommand.action(action)),
-              onReaction: (emoji) => Navigator.of(
-                sheetContext,
-              ).pop(_MessageMenuCommand.reaction(emoji)),
-            ),
-          );
+    final compact = _usesDesktopMenus(context);
+    final command = await showGlassPopover<_MessageMenuCommand>(
+      context: context,
+      anchor: position,
+      builder: (menuContext) => _MessageMenu(
+        compact: compact,
+        actions: actions,
+        reactions: _quickReactions,
+        onAction: (action) =>
+            Navigator.of(menuContext).pop(_MessageMenuCommand.action(action)),
+        onReaction: (emoji) =>
+            Navigator.of(menuContext).pop(_MessageMenuCommand.reaction(emoji)),
+      ),
+    );
     if (command == null || !mounted) return;
     final emoji = command.emoji;
     if (emoji != null) {
@@ -921,38 +910,6 @@ class _ChatPageState extends State<ChatPage> {
             : await widget.engine.deleteMessages(_convKey, [m.msgId]);
         return;
     }
-  }
-
-  /// 顶栏更多菜单在桌面锚定按钮，在移动端使用同一内容的底部面板。
-  Future<T?> _showFloatingMenu<T>({
-    required Offset anchor,
-    required Widget child,
-    bool alignEnd = false,
-  }) {
-    return showGeneralDialog<T>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: Colors.transparent,
-      transitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (_, _, _) => CustomSingleChildLayout(
-        delegate: _FloatingMenuLayoutDelegate(anchor, alignEnd: alignEnd),
-        child: Material(type: MaterialType.transparency, child: child),
-      ),
-      transitionBuilder: (_, animation, _, menu) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-        );
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.97, end: 1).animate(curved),
-            child: menu,
-          ),
-        );
-      },
-    );
   }
 
   @override
@@ -1203,29 +1160,19 @@ class _ChatPageState extends State<ChatPage> {
     ];
 
     _ChatActionId? action;
-    if (_usesDesktopMenus(context)) {
-      final button = _chatMenuButtonKey.currentContext;
-      final box = button?.findRenderObject() as RenderBox?;
-      if (box == null || !box.hasSize) return;
-      final anchor = box.localToGlobal(Offset(box.size.width, box.size.height));
-      action = await _showFloatingMenu<_ChatActionId>(
-        anchor: anchor,
-        alignEnd: true,
-        child: _ChatMenuContent(
-          actions: actions,
-          floating: true,
-          onAction: (value) => Navigator.of(context).pop(value),
-        ),
-      );
-    } else {
-      action = await showGlassSheet<_ChatActionId>(
-        context,
-        builder: (sheetContext) => _ChatMenuContent(
-          actions: actions,
-          onAction: (value) => Navigator.of(sheetContext).pop(value),
-        ),
-      );
-    }
+    // 所有平台都锚定"更多"按钮的右下角弹出，移动端同样不再从底部滑出。
+    final anchor = glassAnchorOf(_chatMenuButtonKey.currentContext!);
+    if (anchor == null) return;
+    action = await showGlassPopover<_ChatActionId>(
+      context: context,
+      anchor: anchor,
+      alignEnd: true,
+      builder: (menuContext) => _ChatMenuContent(
+        actions: actions,
+        floating: true,
+        onAction: (value) => Navigator.of(menuContext).pop(value),
+      ),
+    );
     if (action == null || !mounted) return;
     switch (action) {
       case _ChatActionId.info:
@@ -1250,9 +1197,10 @@ class _ChatPageState extends State<ChatPage> {
     final p = GlassPalette.of(context);
     final peer = widget.peer;
     final avatarImage = Avatars.imageOf(widget.engine, peerId: peer.deviceId);
-    return showGlassSheet<void>(
-      context,
-      builder: (sheetContext) => Column(
+    return showGlassDialog<void>(
+      context: context,
+      width: 360,
+      builder: (dialogContext) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           CircleAvatar(
@@ -1300,7 +1248,7 @@ class _ChatPageState extends State<ChatPage> {
             subtitle: const Text('消息与文件只存储在彼此设备上'),
           ),
           TextButton(
-            onPressed: () => Navigator.of(sheetContext).pop(),
+            onPressed: () => Navigator.of(dialogContext).pop(),
             child: Text(L10n.t('common.done')),
           ),
         ],
@@ -1803,109 +1751,32 @@ class _MessageMenuCommand {
   final String? emoji;
 }
 
-/// 计算浮层位置：优先从光标右下方展开，边缘处翻转并始终留出 12px 安全边距。
-class _FloatingMenuLayoutDelegate extends SingleChildLayoutDelegate {
-  const _FloatingMenuLayoutDelegate(this.anchor, {this.alignEnd = false});
-
-  final Offset anchor;
-  final bool alignEnd;
-
-  @override
-  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
-    return BoxConstraints(
-      maxWidth: (constraints.maxWidth - 24).clamp(0.0, double.infinity),
-      maxHeight: (constraints.maxHeight - 24).clamp(0.0, double.infinity),
-    );
-  }
-
-  @override
-  Offset getPositionForChild(Size size, Size childSize) {
-    const margin = 12.0;
-    final maxLeft = (size.width - childSize.width - margin)
-        .clamp(margin, double.infinity)
-        .toDouble();
-    final maxTop = (size.height - childSize.height - margin)
-        .clamp(margin, double.infinity)
-        .toDouble();
-    var left = alignEnd ? anchor.dx - childSize.width : anchor.dx + 8;
-    var top = anchor.dy + 8;
-    if (left > maxLeft) left = anchor.dx - childSize.width - 8;
-    if (left < margin) left = alignEnd ? anchor.dx + 8 : left;
-    if (top > maxTop) top = anchor.dy - childSize.height - 8;
-    return Offset(left.clamp(margin, maxLeft), top.clamp(margin, maxTop));
-  }
-
-  @override
-  bool shouldRelayout(_FloatingMenuLayoutDelegate oldDelegate) {
-    return anchor != oldDelegate.anchor || alignEnd != oldDelegate.alignEnd;
-  }
-}
-
-class _DesktopMessageMenu extends StatelessWidget {
-  const _DesktopMessageMenu({
+/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态）。
+/// 桌面用 34px 紧凑图标，移动端放大到 42px 保证触摸命中。
+class _MessageMenu extends StatelessWidget {
+  const _MessageMenu({
     required this.actions,
     required this.reactions,
     required this.onAction,
     required this.onReaction,
+    this.compact = false,
   });
 
   final List<_MenuAction<_MessageActionId>> actions;
   final List<String> reactions;
   final ValueChanged<_MessageActionId> onAction;
   final ValueChanged<String> onReaction;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     return GlassContainer(
       key: const ValueKey('message-menu'),
-      width: 264,
+      width: compact ? 264 : 272,
       radius: 20,
       blur: true,
       padding: const EdgeInsets.all(8),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _QuickReactionRow(
-              reactions: reactions,
-              onSelected: onReaction,
-              buttonSize: 32,
-              fontSize: 19,
-            ),
-            Divider(height: 12, thickness: 0.7, color: p.separator),
-            _MessageActionIcons(
-              actions: actions,
-              onSelected: onAction,
-              compact: true,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MobileMessageMenu extends StatelessWidget {
-  const _MobileMessageMenu({
-    required this.actions,
-    required this.reactions,
-    required this.onAction,
-    required this.onReaction,
-  });
-
-  final List<_MenuAction<_MessageActionId>> actions;
-  final List<String> reactions;
-  final ValueChanged<_MessageActionId> onAction;
-  final ValueChanged<String> onReaction;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
-    return Padding(
-      key: const ValueKey('message-menu'),
-      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1913,11 +1784,15 @@ class _MobileMessageMenu extends StatelessWidget {
           _QuickReactionRow(
             reactions: reactions,
             onSelected: onReaction,
-            buttonSize: 38,
-            fontSize: 22,
+            buttonSize: compact ? 32 : 38,
+            fontSize: compact ? 19 : 22,
           ),
-          Divider(height: 14, thickness: 0.7, color: p.separator),
-          _MessageActionIcons(actions: actions, onSelected: onAction),
+          Divider(height: compact ? 12 : 14, thickness: 0.7, color: p.separator),
+          _MessageActionIcons(
+            actions: actions,
+            onSelected: onAction,
+            compact: compact,
+          ),
         ],
       ),
     );
@@ -2244,8 +2119,11 @@ class _MessageBubble extends StatelessWidget {
             onLongPressStart: (d) => onLongPress(d.globalPosition),
             onSecondaryTapDown: (d) => onLongPress(d.globalPosition),
             child: Container(
+              // 消息之间的呼吸感：不同发送者/带发送者名时留 10px，
+              // 同一人连续消息（分组）留 6px；头像、表情回应角标与图片
+              // 都不会再贴住上一条消息。
               margin: EdgeInsets.symmetric(
-                vertical: showSender ? 3 : 1,
+                vertical: showSender ? 10 : 6,
                 horizontal: 2,
               ),
               decoration: BoxDecoration(

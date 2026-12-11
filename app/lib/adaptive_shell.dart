@@ -408,10 +408,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                   final peer = pairedNoConv[j - 1];
                   final avatar = Avatars.imageOf(engine, peerId: peer.deviceId);
                   return GestureDetector(
-                    onLongPress: () =>
-                        _confirmUnpair(peer.deviceId, peer.deviceName),
+                    onLongPressStart: (d) =>
+                        _linkedPeerMenu(peer, d.globalPosition),
                     onSecondaryTapDown: (d) =>
-                        _confirmUnpair(peer.deviceId, peer.deviceName),
+                        _linkedPeerMenu(peer, d.globalPosition),
                     child: _simpleRow(
                       p,
                       avatar: avatar,
@@ -622,8 +622,8 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         _tab = 0;
         _activeKey = e.key;
       }),
-      onLongPress: () => _convMenu(e),
-      onSecondaryTapDown: (d) => _convMenu(e, position: d.globalPosition),
+      onLongPressStart: (d) => _convMenu(e, d.globalPosition),
+      onSecondaryTapDown: (d) => _convMenu(e, d.globalPosition),
       child: Container(
         margin: const EdgeInsets.symmetric(
           horizontal: GlassSpace.sm,
@@ -724,77 +724,75 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   // ------------------------------------------------------------ 会话菜单
 
   /// 右键/长按会话:清空记录(双端);群聊另有退出/群资料。
-  void _convMenu(_ConvEntry e, {Offset? position}) {
-    if (e.isGroup) {
-      final g = engine.groupById(e.key);
-      if (g == null) return;
-      if (position == null) {
-        // 移动端:底部动作面板。
-        _groupSheet(e);
-        return;
-      }
-      _popupMenu(e, position);
-      return;
-    }
-    if (position == null) {
-      _peerSheet(e);
-      return;
-    }
-    _popupMenu(e, position);
-  }
-
-  void _groupSheet(_ConvEntry e) {
+  /// 菜单贴着长按点/光标弹出(微信式浮动菜单),不再从底部滑出。
+  void _convMenu(_ConvEntry e, Offset position) {
     final p = GlassPalette.of(context);
-    showGlassSheet<void>(
-      context,
-      builder: (ctx) => GlassActionSheet(
-        title: e.title,
-        actions: [
-          GlassSheetAction(
-            label: L10n.t('group.info'),
-            icon: Icons.info_outline_rounded,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => GroupInfoPage(engine: engine, groupId: e.key),
+    unawaited(
+      showGlassPopover<void>(
+        context: context,
+        anchor: position,
+        builder: (menuContext) => GlassPopoverMenu(
+          title: e.title,
+          width: 196,
+          actions: [
+            if (e.isGroup)
+              GlassMenuAction(
+                label: L10n.t('group.info'),
+                icon: Icons.info_outline_rounded,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        GroupInfoPage(engine: engine, groupId: e.key),
+                  ),
+                ),
               ),
+            GlassMenuAction(
+              label: L10n.t('chat.clearAll'),
+              icon: Icons.delete_sweep_outlined,
+              color: p.critical,
+              onTap: () => _confirmClear(e),
             ),
-          ),
-          GlassSheetAction(
-            label: L10n.t('chat.clearAll'),
-            icon: Icons.delete_sweep_outlined,
-            color: p.critical,
-            onTap: () => _confirmClear(e),
-          ),
-          GlassSheetAction(
-            label: L10n.t('group.leave'),
-            icon: Icons.logout_outlined,
-            onTap: () => engine.leaveGroup(e.key),
-          ),
-        ],
+            if (e.isGroup)
+              GlassMenuAction(
+                label: L10n.t('group.leave'),
+                icon: Icons.logout_outlined,
+                onTap: () {
+                  engine.leaveGroup(e.key);
+                  if (_activeKey == e.key) setState(() => _activeKey = null);
+                },
+              ),
+            if (!e.isGroup)
+              GlassMenuAction(
+                label: L10n.t('devices.unpair'),
+                icon: Icons.link_off_outlined,
+                color: p.critical,
+                onTap: () => _confirmUnpair(e.key, e.title),
+              ),
+          ],
+        ),
       ),
     );
   }
 
-  void _peerSheet(_ConvEntry e) {
+  /// 已配对但还没有会话的设备行:长按弹出解除配对。
+  void _linkedPeerMenu(Peer peer, Offset position) {
     final p = GlassPalette.of(context);
-    showGlassSheet<void>(
-      context,
-      builder: (ctx) => GlassActionSheet(
-        title: e.title,
-        actions: [
-          GlassSheetAction(
-            label: L10n.t('chat.clearAll'),
-            icon: Icons.delete_sweep_outlined,
-            color: p.critical,
-            onTap: () => _confirmClear(e),
-          ),
-          GlassSheetAction(
-            label: L10n.t('devices.unpair'),
-            icon: Icons.link_off_outlined,
-            color: p.critical,
-            onTap: () => _confirmUnpair(e.key, e.title),
-          ),
-        ],
+    unawaited(
+      showGlassPopover<void>(
+        context: context,
+        anchor: position,
+        builder: (_) => GlassPopoverMenu(
+          title: peer.deviceName,
+          width: 196,
+          actions: [
+            GlassMenuAction(
+              label: L10n.t('devices.unpair'),
+              icon: Icons.link_off_outlined,
+              color: p.critical,
+              onTap: () => _confirmUnpair(peer.deviceId, peer.deviceName),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -824,42 +822,6 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     if (_activeKey == peerId && mounted) {
       setState(() => _activeKey = null);
     }
-  }
-
-  void _popupMenu(_ConvEntry e, Offset position) {
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    showMenu<String>(
-      context: context,
-      position: RelativeRect.fromRect(
-        Rect.fromLTWH(position.dx, position.dy, 0, 0),
-        Offset.zero & overlay.size,
-      ),
-      items: [
-        if (e.isGroup) const PopupMenuItem(value: 'info', child: Text('群资料')),
-        PopupMenuItem(value: 'clear', child: Text(L10n.t('chat.clearAll'))),
-        if (e.isGroup)
-          PopupMenuItem(value: 'leave', child: Text(L10n.t('group.leave'))),
-        if (!e.isGroup)
-          PopupMenuItem(value: 'unpair', child: Text(L10n.t('devices.unpair'))),
-      ],
-    ).then((v) {
-      if (!mounted || v == null) return;
-      switch (v) {
-        case 'info':
-          Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => GroupInfoPage(engine: engine, groupId: e.key),
-            ),
-          );
-        case 'clear':
-          _confirmClear(e);
-        case 'leave':
-          engine.leaveGroup(e.key);
-          if (_activeKey == e.key) setState(() => _activeKey = null);
-        case 'unpair':
-          _confirmUnpair(e.key, e.title);
-      }
-    });
   }
 
   Future<void> _confirmClear(_ConvEntry e) async {

@@ -1094,81 +1094,93 @@ class _DevicesPageState extends State<DevicesPage> {
     final online = engine.isOnline(peer.deviceId);
     final isPhone = peer.platform == 'android' || peer.platform == 'ios';
     final avatar = Avatars.imageOf(engine, peerId: peer.deviceId);
-    return GlassRow(
-      leading: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          CircleAvatar(
-            radius: 21,
-            backgroundColor: p.accentTint,
-            backgroundImage: avatar,
-            child: avatar == null
-                ? Icon(
-                    isPhone ? Icons.smartphone : Icons.computer_outlined,
-                    color: p.accent,
-                    size: 20,
-                  )
-                : null,
-          ),
-          if (online)
-            Positioned(
-              right: -1,
-              bottom: -1,
-              child: StatusDot(color: p.good, size: 11),
+    // 菜单锚点取自本行/本按钮的 RenderBox，保证弹出位置贴着触发点，
+    // 而不是从屏幕底部滑出。
+    return Builder(
+      builder: (rowContext) => GlassRow(
+        leading: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            CircleAvatar(
+              radius: 21,
+              backgroundColor: p.accentTint,
+              backgroundImage: avatar,
+              child: avatar == null
+                  ? Icon(
+                      isPhone ? Icons.smartphone : Icons.computer_outlined,
+                      color: p.accent,
+                      size: 20,
+                    )
+                  : null,
             ),
-        ],
-      ),
-      title: peer.deviceName,
-      subtitle:
-          '${platformLabel(peer.platform)} · '
-          '${online ? L10n.t('common.online') : L10n.t('common.offline')}'
-          '${engine.isSelfDevice(peer.deviceId) ? ' · 我的设备' : ''}',
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => ChatPage(peer: peer, engine: engine),
+            if (online)
+              Positioned(
+                right: -1,
+                bottom: -1,
+                child: StatusDot(color: p.good, size: 11),
+              ),
+          ],
         ),
+        title: peer.deviceName,
+        subtitle:
+            '${platformLabel(peer.platform)} · '
+            '${online ? L10n.t('common.online') : L10n.t('common.offline')}'
+            '${engine.isSelfDevice(peer.deviceId) ? ' · 我的设备' : ''}',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => ChatPage(peer: peer, engine: engine),
+          ),
+        ),
+        onLongPress: () => _peerMenu(peer, glassAnchorOf(rowContext)),
+        trailing: Builder(
+          builder: (buttonContext) => GlassIconButton(
+            icon: Icons.more_horiz_rounded,
+            tooltip: '更多',
+            onPressed: () => _peerMenu(peer, glassAnchorOf(buttonContext)),
+          ),
+        ),
+        minHeight: 64,
       ),
-      onLongPress: () => _peerMenu(peer),
-      trailing: GlassIconButton(
-        icon: Icons.more_horiz_rounded,
-        tooltip: '更多',
-        onPressed: () => _peerMenu(peer),
-      ),
-      minHeight: 64,
     );
   }
 
-  void _peerMenu(Peer peer) {
+  void _peerMenu(Peer peer, Offset? anchor) {
     final engine = _engineInstance;
     final p = GlassPalette.of(context);
     final isSelf = engine.isSelfDevice(peer.deviceId);
-    showGlassSheet<void>(
-      context,
-      builder: (ctx) => GlassActionSheet(
-        title: peer.deviceName,
-        actions: [
-          GlassSheetAction(
-            label: isSelf ? '取消我的设备标记' : '标记为我的设备(消息全量镜像)',
-            icon: isSelf ? Icons.devices_other : Icons.devices,
-            onTap: () {
-              final nowSelf = !isSelf;
-              engine.setSelfDevice(peer.deviceId, nowSelf);
-              setState(() {});
-              showToast(
-                nowSelf
-                    ? '${peer.deviceName} 已标记为我的设备,消息将全量镜像'
-                    : '已取消 ${peer.deviceName} 的我的设备标记',
-                type: ToastType.success,
-              );
-            },
-          ),
-          GlassSheetAction(
-            label: L10n.t('devices.unpair'),
-            icon: Icons.link_off_outlined,
-            color: p.critical,
-            onTap: () => _confirmUnpair(peer),
-          ),
-        ],
+    final position = anchor ?? Offset(MediaQuery.sizeOf(context).width / 2, 160);
+    unawaited(
+      showGlassPopover<void>(
+        context: context,
+        anchor: position,
+        alignEnd: true,
+        builder: (_) => GlassPopoverMenu(
+          title: peer.deviceName,
+          width: 236,
+          actions: [
+            GlassMenuAction(
+              label: isSelf ? '取消我的设备标记' : '标记为我的设备(消息全量镜像)',
+              icon: isSelf ? Icons.devices_other : Icons.devices,
+              onTap: () {
+                final nowSelf = !isSelf;
+                engine.setSelfDevice(peer.deviceId, nowSelf);
+                setState(() {});
+                showToast(
+                  nowSelf
+                      ? '${peer.deviceName} 已标记为我的设备,消息将全量镜像'
+                      : '已取消 ${peer.deviceName} 的我的设备标记',
+                  type: ToastType.success,
+                );
+              },
+            ),
+            GlassMenuAction(
+              label: L10n.t('devices.unpair'),
+              icon: Icons.link_off_outlined,
+              color: p.critical,
+              onTap: () => _confirmUnpair(peer),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1666,23 +1678,28 @@ class _ProfilePageState extends State<ProfilePage> {
           const SectionHeader('外观'),
           GlassGroup(
             children: [
-              GlassRow(
-                icon: Icons.palette_outlined,
-                title: '主题皮肤',
-                subtitle: themeController.skin.name,
-                chevron: true,
-                onTap: _pickSkin,
+              // 选择器锚定在本行下方弹出(靠右对齐),不再从底部滑出。
+              Builder(
+                builder: (rowContext) => GlassRow(
+                  icon: Icons.palette_outlined,
+                  title: '主题皮肤',
+                  subtitle: themeController.skin.name,
+                  chevron: true,
+                  onTap: () => _pickSkin(glassAnchorOf(rowContext)),
+                ),
               ),
-              GlassRow(
-                icon: Icons.brightness_6_outlined,
-                title: '外观模式',
-                subtitle: switch (themeController.mode) {
-                  ThemeMode.light => '浅色',
-                  ThemeMode.dark => '深色',
-                  ThemeMode.system => '跟随系统',
-                },
-                chevron: true,
-                onTap: _pickMode,
+              Builder(
+                builder: (rowContext) => GlassRow(
+                  icon: Icons.brightness_6_outlined,
+                  title: '外观模式',
+                  subtitle: switch (themeController.mode) {
+                    ThemeMode.light => '浅色',
+                    ThemeMode.dark => '深色',
+                    ThemeMode.system => '跟随系统',
+                  },
+                  chevron: true,
+                  onTap: () => _pickMode(glassAnchorOf(rowContext)),
+                ),
               ),
               GlassRow(
                 icon: Icons.speed_rounded,
@@ -1717,16 +1734,18 @@ class _ProfilePageState extends State<ProfilePage> {
                 chevron: true,
                 onTap: () => ShareOut.openDataDir(engine.dataDir),
               ),
-              GlassRow(
-                icon: Icons.translate_rounded,
-                title: L10n.t('settings.lang'),
-                subtitle: switch (L10n.code) {
-                  'zh' => '中文',
-                  'en' => 'English',
-                  _ => L10n.t('settings.langSystem'),
-                },
-                chevron: true,
-                onTap: _pickLanguage,
+              Builder(
+                builder: (rowContext) => GlassRow(
+                  icon: Icons.translate_rounded,
+                  title: L10n.t('settings.lang'),
+                  subtitle: switch (L10n.code) {
+                    'zh' => '中文',
+                    'en' => 'English',
+                    _ => L10n.t('settings.langSystem'),
+                  },
+                  chevron: true,
+                  onTap: () => _pickLanguage(glassAnchorOf(rowContext)),
+                ),
               ),
             ],
           ),
@@ -1934,129 +1953,170 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Future<void> _pickSkin() async {
-    await showGlassSheet<void>(
-      context,
-      builder: (ctx) {
-        final p = GlassPalette.of(ctx);
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
-              child: Text('主题皮肤', style: GlassText.title3(p)),
-            ),
-            Wrap(
-              spacing: GlassSpace.md,
-              runSpacing: GlassSpace.md,
-              children: [
-                for (final s in Skins.all)
-                  GestureDetector(
-                    onTap: () {
-                      themeController.setSkin(s);
-                      Navigator.pop(ctx);
-                    },
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            gradient: s.gradient,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: themeController.skin.id == s.id
-                                  ? p.textPrimary
-                                  : Colors.transparent,
-                              width: 2.5,
+  Future<void> _pickSkin(Offset? anchor) async {
+    final position =
+        anchor ?? Offset(MediaQuery.sizeOf(context).width - 32, 200);
+    await showGlassPopover<void>(
+      context: context,
+      anchor: position,
+      alignEnd: true,
+      builder: (menuContext) {
+        final p = GlassPalette.of(menuContext);
+        return GlassContainer(
+          key: const ValueKey('skin-picker'),
+          width: 300,
+          radius: 20,
+          blur: true,
+          padding: const EdgeInsets.all(GlassSpace.md),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+                child: Text('主题皮肤', style: GlassText.title3(p)),
+              ),
+              Wrap(
+                spacing: GlassSpace.md,
+                runSpacing: GlassSpace.md,
+                children: [
+                  for (final s in Skins.all)
+                    GestureDetector(
+                      onTap: () {
+                        themeController.setSkin(s);
+                        Navigator.of(menuContext).pop();
+                      },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              gradient: s.gradient,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: themeController.skin.id == s.id
+                                    ? p.textPrimary
+                                    : Colors.transparent,
+                                width: 2.5,
+                              ),
                             ),
+                            child: themeController.skin.id == s.id
+                                ? const Icon(
+                                    Icons.check,
+                                    color: Colors.white,
+                                    size: 22,
+                                  )
+                                : null,
                           ),
-                          child: themeController.skin.id == s.id
-                              ? const Icon(
-                                  Icons.check,
-                                  color: Colors.white,
-                                  size: 22,
-                                )
-                              : null,
-                        ),
-                        const SizedBox(height: 5),
-                        Text(s.name, style: GlassText.caption2(p)),
-                      ],
+                          const SizedBox(height: 5),
+                          Text(s.name, style: GlassText.caption2(p)),
+                        ],
+                      ),
                     ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: GlassSpace.lg),
-          ],
+                ],
+              ),
+            ],
+          ),
         );
       },
     );
     if (mounted) setState(() {});
   }
 
-  Future<void> _pickMode() async {
-    await showGlassSheet<void>(
-      context,
-      builder: (ctx) => Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
-            child: Text('外观模式', style: GlassText.title3(GlassPalette.of(ctx))),
-          ),
-          GlassSegmentedControl<ThemeMode>(
-            values: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
-            labelOf: (m) => switch (m) {
-              ThemeMode.system => '跟随系统',
-              ThemeMode.light => '浅色',
-              ThemeMode.dark => '深色',
-            },
-            selected: themeController.mode,
-            onChanged: (m) {
-              themeController.setMode(m);
-              Navigator.pop(ctx);
-            },
-          ),
-          const SizedBox(height: GlassSpace.md),
-        ],
+  Future<void> _pickMode(Offset? anchor) async {
+    final position =
+        anchor ?? Offset(MediaQuery.sizeOf(context).width - 32, 260);
+    await showGlassPopover<void>(
+      context: context,
+      anchor: position,
+      alignEnd: true,
+      builder: (menuContext) => GlassContainer(
+        key: const ValueKey('mode-picker'),
+        width: 320,
+        radius: 20,
+        blur: true,
+        padding: const EdgeInsets.all(GlassSpace.md),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+              child: Text(
+                '外观模式',
+                style: GlassText.title3(GlassPalette.of(menuContext)),
+              ),
+            ),
+            GlassSegmentedControl<ThemeMode>(
+              values: const [ThemeMode.system, ThemeMode.light, ThemeMode.dark],
+              labelOf: (m) => switch (m) {
+                ThemeMode.system => '跟随系统',
+                ThemeMode.light => '浅色',
+                ThemeMode.dark => '深色',
+              },
+              selected: themeController.mode,
+              onChanged: (m) {
+                themeController.setMode(m);
+                Navigator.of(menuContext).pop();
+              },
+            ),
+          ],
+        ),
       ),
     );
     if (mounted) setState(() {});
   }
 
-  Future<void> _pickLanguage() async {
-    await showGlassSheet<void>(
-      context,
-      builder: (ctx) {
-        final p = GlassPalette.of(ctx);
+  Future<void> _pickLanguage(Offset? anchor) async {
+    final position =
+        anchor ?? Offset(MediaQuery.sizeOf(context).width - 32, 320);
+    await showGlassPopover<void>(
+      context: context,
+      anchor: position,
+      alignEnd: true,
+      builder: (menuContext) {
+        final p = GlassPalette.of(menuContext);
         final entries = const [
           ('', '跟随系统 / System'),
           ('zh', '中文'),
           ('en', 'English'),
         ];
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-              child: Text('语言 / Language', style: GlassText.title3(p)),
-            ),
-            for (final e in entries)
-              GlassRow(
-                title: e.$2,
-                trailing: L10n.code == e.$1
-                    ? Icon(Icons.check_rounded, color: p.accent, size: 20)
-                    : null,
-                onTap: () async {
-                  await L10n.set(e.$1);
-                  themeController.refresh(); // 触发全局重建
-                  if (ctx.mounted) Navigator.pop(ctx);
-                },
+        return GlassContainer(
+          key: const ValueKey('language-picker'),
+          width: 240,
+          radius: 20,
+          blur: true,
+          padding: const EdgeInsets.all(6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+                child: Text('语言 / Language', style: GlassText.caption(p)),
               ),
-          ],
+              for (final e in entries)
+                GlassRow(
+                  title: e.$2,
+                  trailing: L10n.code == e.$1
+                      ? Icon(Icons.check_rounded, color: p.accent, size: 20)
+                      : null,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: GlassSpace.sm,
+                    vertical: 8,
+                  ),
+                  minHeight: 40,
+                  onTap: () {
+                    Navigator.of(menuContext).pop();
+                    unawaited(() async {
+                      await L10n.set(e.$1);
+                      themeController.refresh(); // 触发全局重建
+                    }());
+                  },
+                ),
+            ],
+          ),
         );
       },
     );

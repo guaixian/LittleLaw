@@ -55,3 +55,6 @@ server/littlelaw-rendezvous.exe
 core/doc/
 dist/
 shots/
+
+# 菜单/间距截图基线：由 app/tool/menu_screenshots.dart 生成，仅本地查看
+app/tool/goldens/

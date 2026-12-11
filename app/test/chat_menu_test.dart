@@ -154,10 +154,16 @@ void main() {
 
   testWidgets('移动端紧凑纯图标菜单复制及删除保持正确消息语义', (tester) async {
     await _withChat(tester, platform: TargetPlatform.android, (fixture) async {
-      await _openMessageMenu(tester);
+      final anchor = await _openMessageMenu(tester);
 
       final menu = find.byKey(const ValueKey('message-menu'));
       expect(menu, findsOneWidget);
+      // 菜单贴着消息弹出，绝不是从屏幕底部滑出的 Sheet。
+      expect(find.byType(BottomSheet), findsNothing);
+      final menuRect = tester.getRect(menu);
+      expect(menuRect.left, greaterThanOrEqualTo(anchor.dx));
+      expect(menuRect.top, greaterThanOrEqualTo(anchor.dy));
+      expect(menuRect.bottom, lessThan(844 - 12));
       expect(find.text('消息操作'), findsNothing);
       expect(find.text('常用操作'), findsNothing);
       expect(
@@ -213,10 +219,18 @@ void main() {
 
   testWidgets('顶栏更多菜单保留聊天资料和清空确认', (tester) async {
     await _withChat(tester, (fixture) async {
-      await tester.tap(find.byTooltip('更多'));
+      final moreButton = find.byTooltip('更多');
+      final buttonRect = tester.getRect(moreButton);
+      await tester.tap(moreButton);
       await tester.pumpAndSettle();
       final menu = find.byKey(const ValueKey('chat-menu'));
       expect(menu, findsOneWidget);
+      // 菜单锚定在"更多"按钮右下角，不是底部弹出。
+      expect(find.byType(BottomSheet), findsNothing);
+      final menuRect = tester.getRect(menu);
+      expect(menuRect.top, greaterThanOrEqualTo(buttonRect.bottom - 2));
+      expect(menuRect.right, lessThanOrEqualTo(buttonRect.right + 2));
+      expect(menuRect.left, greaterThan(0));
       expect(find.byKey(const ValueKey('chat-action-info')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('chat-action-clearAll')),

@@ -1190,56 +1190,150 @@ class GlassTopTabBar extends StatelessWidget {
 }
 
 /// ---------------------------------------------------------------------------
-/// 浮层(Sheet / 动作表):四边内缩 10、圆角 34、拖拽条 36×5。
+/// 锚定浮层(Popover)与居中对话框
+///
+/// 规则:菜单/动作表一律贴着触发控件或触点弹出(微信式浮动菜单),不再从
+/// 屏幕底部滑出;内容型面板(详情、选择器、转发列表)用居中玻璃对话框。
 /// ---------------------------------------------------------------------------
 
-Future<T?> showGlassSheet<T>(
-  BuildContext context, {
-  required WidgetBuilder builder,
-  bool isScrollControlled = true,
-  bool showHandle = true,
+/// 计算某个控件在屏幕坐标系里的锚点(默认右下角)。
+/// 控件还没布局或已卸载时返回 null,调用方退化为点击位置。
+Offset? glassAnchorOf(
+  BuildContext anchorContext, {
+  Alignment alignment = Alignment.bottomRight,
 }) {
-  return showModalBottomSheet<T>(
+  final box = anchorContext.findRenderObject() as RenderBox?;
+  if (box == null || !box.attached || !box.hasSize) return null;
+  final rect = box.localToGlobal(Offset.zero) & box.size;
+  return Offset(
+    rect.left + rect.width * alignment.x,
+    rect.top + rect.height * alignment.y,
+  );
+}
+
+/// 在 [anchor] 旁边弹出玻璃浮层;空间不足时自动翻转到上方/左侧,
+/// 并始终保留 12px 安全边距。
+Future<T?> showGlassPopover<T>({
+  required BuildContext context,
+  required Offset anchor,
+  required WidgetBuilder builder,
+  bool alignEnd = false,
+  bool above = false,
+}) {
+  return showGeneralDialog<T>(
     context: context,
-    backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: 0.28),
-    isScrollControlled: isScrollControlled,
-    useSafeArea: false,
-    builder: (ctx) {
-      final mq = MediaQuery.of(ctx);
-      return Padding(
-        padding: EdgeInsets.fromLTRB(10, 0, 10, 10 + mq.padding.bottom * 0.2),
-        child: GlassContainer(
-          radius: GlassRadius.sheet,
-          blur: true,
-          padding: const EdgeInsets.fromLTRB(
-            GlassSpace.lg,
-            GlassSpace.sm,
-            GlassSpace.lg,
-            GlassSpace.sm,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (showHandle)
-                Container(
-                  width: 36,
-                  height: 5,
-                  margin: const EdgeInsets.only(bottom: GlassSpace.sm),
-                  decoration: BoxDecoration(
-                    color: GlassPalette.of(
-                      ctx,
-                    ).textMuted.withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
-              ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.78,
-                ),
-                child: SingleChildScrollView(child: builder(ctx)),
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.transparent,
+    transitionDuration: const Duration(milliseconds: 140),
+    pageBuilder: (_, _, _) => CustomSingleChildLayout(
+      delegate: GlassPopoverLayoutDelegate(
+        anchor,
+        alignEnd: alignEnd,
+        above: above,
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Builder(builder: builder),
+      ),
+    ),
+    transitionBuilder: (_, animation, _, menu) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.97, end: 1).animate(curved),
+          child: menu,
+        ),
+      );
+    },
+  );
+}
+
+/// 浮层定位:优先从锚点右下方展开,边缘处翻转到上方/左侧。
+class GlassPopoverLayoutDelegate extends SingleChildLayoutDelegate {
+  const GlassPopoverLayoutDelegate(
+    this.anchor, {
+    this.alignEnd = false,
+    this.above = false,
+    this.gap = 8,
+    this.margin = 12,
+  });
+
+  final Offset anchor;
+  final bool alignEnd;
+  final bool above;
+  final double gap;
+  final double margin;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    return BoxConstraints(
+      maxWidth: (constraints.maxWidth - margin * 2).clamp(0.0, double.infinity),
+      maxHeight: (constraints.maxHeight - margin * 2).clamp(
+        0.0,
+        double.infinity,
+      ),
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final maxLeft = (size.width - childSize.width - margin)
+        .clamp(margin, double.infinity)
+        .toDouble();
+    final maxTop = (size.height - childSize.height - margin)
+        .clamp(margin, double.infinity)
+        .toDouble();
+    var left = alignEnd ? anchor.dx - childSize.width : anchor.dx + gap;
+    var top = above ? anchor.dy - childSize.height - gap : anchor.dy + gap;
+    if (left > maxLeft) left = anchor.dx - childSize.width - gap;
+    if (left < margin) left = alignEnd ? anchor.dx + gap : left;
+    if (top > maxTop) top = anchor.dy - childSize.height - gap;
+    if (top < margin) top = above ? anchor.dy + gap : margin;
+    return Offset(left.clamp(margin, maxLeft), top.clamp(margin, maxTop));
+  }
+
+  @override
+  bool shouldRelayout(GlassPopoverLayoutDelegate oldDelegate) {
+    return anchor != oldDelegate.anchor ||
+        alignEnd != oldDelegate.alignEnd ||
+        above != oldDelegate.above ||
+        gap != oldDelegate.gap ||
+        margin != oldDelegate.margin;
+  }
+}
+
+/// 居中玻璃对话框:内容型面板(详情、选择器)用它,而不是底部 Sheet。
+Future<T?> showGlassDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  double width = 380,
+}) {
+  return showDialog<T>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.32),
+    builder: (dialogContext) {
+      final size = MediaQuery.sizeOf(dialogContext);
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(GlassSpace.xxl),
+          child: GlassContainer(
+            key: const ValueKey('glass-dialog'),
+            width: width.clamp(0.0, size.width - GlassSpace.xxl * 2),
+            radius: GlassRadius.card,
+            blur: true,
+            padding: const EdgeInsets.all(GlassSpace.lg),
+            child: Material(
+              type: MaterialType.transparency,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: size.height * 0.72),
+                child: SingleChildScrollView(child: Builder(builder: builder)),
               ),
-            ],
+            ),
           ),
         ),
       );
@@ -1247,8 +1341,114 @@ Future<T?> showGlassSheet<T>(
   );
 }
 
-class GlassSheetAction {
-  const GlassSheetAction({
+/// 锚定菜单内容:一行一个动作(图标 + 文字),宽度固定、高度自适应。
+class GlassPopoverMenu extends StatelessWidget {
+  const GlassPopoverMenu({
+    super.key,
+    required this.actions,
+    this.width = 208,
+    this.title,
+  });
+
+  final List<GlassMenuAction> actions;
+  final double width;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    return GlassContainer(
+      key: const ValueKey('glass-popover-menu'),
+      width: width,
+      radius: 20,
+      blur: true,
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (title != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+              child: Text(
+                title!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GlassText.caption(p),
+              ),
+            ),
+          for (final action in actions)
+            _GlassPopoverActionRow(
+              action: action,
+              danger: action.color == p.critical,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _GlassPopoverActionRow extends StatelessWidget {
+  const _GlassPopoverActionRow({required this.action, required this.danger});
+
+  final GlassMenuAction action;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    final fg = danger ? p.critical : p.textPrimary;
+    final iconFg = danger ? p.critical : (action.color ?? p.accent);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('popover-action-${action.label}'),
+        borderRadius: BorderRadius.circular(GlassRadius.field),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        splashFactory: NoSplash.splashFactory,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          Navigator.of(context).pop();
+          action.onTap?.call();
+        },
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 38),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 28,
+                  height: 28,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: iconFg.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(GlassRadius.iconBase),
+                  ),
+                  child: Icon(action.icon, size: 17, color: iconFg),
+                ),
+                const SizedBox(width: GlassSpace.sm),
+                Expanded(
+                  child: Text(
+                    action.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GlassText.label(
+                      p,
+                    ).copyWith(color: fg, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class GlassMenuAction {
+  const GlassMenuAction({
     required this.label,
     required this.icon,
     this.onTap,
@@ -1261,79 +1461,6 @@ class GlassSheetAction {
   final VoidCallback? onTap;
   final Color? color;
   final String? subtitle;
-}
-
-/// iOS 动作表:一行一动作 + 独立取消按钮。
-class GlassActionSheet extends StatelessWidget {
-  const GlassActionSheet({
-    super.key,
-    this.title,
-    this.message,
-    required this.actions,
-    this.cancelLabel = '取消',
-  });
-
-  final String? title;
-  final String? message;
-  final List<GlassSheetAction> actions;
-  final String cancelLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (title != null || message != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
-            child: Column(
-              children: [
-                if (title != null)
-                  Text(
-                    title!,
-                    textAlign: TextAlign.center,
-                    style: GlassText.headline(p),
-                  ),
-                if (message != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    message!,
-                    textAlign: TextAlign.center,
-                    style: GlassText.caption(p),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        for (var i = 0; i < actions.length; i++) ...[
-          if (i > 0) Divider(height: 0.5, thickness: 0.5, color: p.separator),
-          GlassRow(
-            icon: actions[i].icon,
-            iconColor: actions[i].color,
-            title: actions[i].label,
-            subtitle: actions[i].subtitle,
-            danger: actions[i].color == p.critical,
-            onTap: () {
-              Navigator.of(context).pop();
-              actions[i].onTap?.call();
-            },
-            padding: const EdgeInsets.symmetric(
-              horizontal: GlassSpace.sm,
-              vertical: 12,
-            ),
-          ),
-        ],
-        const SizedBox(height: GlassSpace.sm),
-        GlassButton(
-          label: cancelLabel,
-          kind: GlassButtonKind.secondary,
-          expand: true,
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-      ],
-    );
-  }
 }
 
 /// 状态圆点:颜色 + 文字,不只靠颜色传达状态。

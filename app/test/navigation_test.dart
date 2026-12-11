@@ -147,6 +147,91 @@ void main() {
     }
   });
 
+  testWidgets('长按会话在触点旁弹出浮动菜单,而不是底部动作面板', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final dirA = Directory.systemTemp.createTempSync('ll_conv_menu_a_');
+    final dirB = Directory.systemTemp.createTempSync('ll_conv_menu_b_');
+    late LittleLawEngine a;
+    late LittleLawEngine b;
+    await tester.runAsync(() async {
+      a = await LittleLawEngine.start(
+        dataDir: dirA.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer A',
+      );
+      b = await LittleLawEngine.start(
+        dataDir: dirB.path,
+        grpcPort: 0,
+        discoveryPort: 0,
+        deviceName: 'Peer B',
+      );
+    });
+    activeEngine = b;
+    try {
+      final token = a.beginRemoteOffer();
+      b.acceptRemoteOffer(
+        OobBlob(
+          type: OobBlob.typeOffer,
+          deviceId: a.identity.deviceId,
+          deviceName: 'Peer A',
+          platform: 'windows',
+          fingerprint: a.identity.fingerprint,
+          token: token,
+        ),
+      );
+      final peerId = a.identity.deviceId;
+      final message = Message(
+        msgId: 'conv-menu-message',
+        convId: Store.convIdFor(b.identity.deviceId, peerId),
+        senderId: peerId,
+        lamport: 1,
+        createdAtMs: DateTime.now().millisecondsSinceEpoch,
+        kind: Message.kindText,
+        text: 'conv menu hello',
+      );
+      b.store.insertMessage(message);
+      b.sync.emitLocal(MessageAdded(peerId, message));
+
+      await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final title = find.text('Peer A').first;
+      expect(title, findsOneWidget);
+      final anchor = tester.getCenter(title);
+      await tester.longPressAt(anchor);
+      await tester.pumpAndSettle();
+
+      final menu = find.byKey(const ValueKey('glass-popover-menu'));
+      expect(menu, findsOneWidget);
+      // 关键回归:菜单是锚定浮层,不是从底部滑出的 Sheet/动作面板。
+      expect(find.byType(BottomSheet), findsNothing);
+      final rect = tester.getRect(menu);
+      expect(rect.left, greaterThanOrEqualTo(anchor.dx));
+      expect(rect.top, greaterThanOrEqualTo(anchor.dy));
+      expect(rect.right, lessThanOrEqualTo(1280 - 12));
+      expect(rect.bottom, lessThanOrEqualTo(800 - 12));
+      expect(find.text(L10n.t('chat.clearAll')), findsOneWidget);
+
+      await tester.tapAt(const Offset(700, 40));
+      await tester.pumpAndSettle();
+      expect(menu, findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      activeEngine = null;
+      await tester.runAsync(() async {
+        await a.dispose();
+        await b.dispose();
+      });
+      try {
+        dirA.deleteSync(recursive: true);
+        dirB.deleteSync(recursive: true);
+      } catch (_) {}
+    }
+  });
+
   testWidgets('桌面左侧分别进入发现与联系人，设置有独立入口', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
