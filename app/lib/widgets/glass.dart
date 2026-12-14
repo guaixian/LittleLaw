@@ -18,8 +18,8 @@ import '../theme/glass_tokens.dart';
 ///  * 不使用水波纹;按压只做 0.985 缩放 + 触感反馈。
 /// ---------------------------------------------------------------------------
 
-/// 页面背景:渐变 + 三团柔光。只画一次,并用 RepaintBoundary 隔离,
-/// 滚动列表不会触发背景重绘。
+/// 页面背景:中性实色(去塑料重构:砍彩色渐变与光晕 blob,
+/// 玻璃只留功能层,内容区实色 + 细分隔线)。
 class GlassBackground extends StatelessWidget {
   const GlassBackground({super.key, this.child, this.repaint = true});
 
@@ -29,57 +29,9 @@ class GlassBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    Widget bg = DecoratedBox(
-      decoration: BoxDecoration(gradient: p.backgroundGradient),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // 三团柔光:左上蓝、右中紫、左下粉,径向渐变到透明。
-          Positioned(
-            left: -140,
-            top: -120,
-            child: _Blob(color: p.blobBlue, size: 460),
-          ),
-          Positioned(
-            right: -160,
-            top: 180,
-            child: _Blob(color: p.blobPurple, size: 520),
-          ),
-          Positioned(
-            left: -80,
-            bottom: -160,
-            child: _Blob(color: p.blobPink, size: 420),
-          ),
-          ?child,
-        ],
-      ),
-    );
+    Widget bg = ColoredBox(color: p.canvas, child: child);
     if (repaint) bg = RepaintBoundary(child: bg);
     return bg;
-  }
-}
-
-class _Blob extends StatelessWidget {
-  const _Blob({required this.color, required this.size});
-
-  final Color color;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: RadialGradient(
-            colors: [color, color.withValues(alpha: 0)],
-            stops: const [0.0, 1.0],
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -233,8 +185,8 @@ class GlassContainer extends StatelessWidget {
         ? [
             BoxShadow(
               color: p.cardShadowSoft,
-              blurRadius: 28,
-              offset: const Offset(0, 8),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
             ),
             BoxShadow(
               color: p.cardShadowTight,
@@ -333,7 +285,7 @@ class _GlassCardState extends State<GlassCard> {
             // hover:在原 tint 上叠一层低透明 accent,桌面可点卡有反馈。
             tint: _hovered && interactive
                 ? Color.alphaBlend(
-                    p.accentTint.withValues(alpha: 0.45),
+                    p.hoverRow.withValues(alpha: 0.8),
                     widget.tint ?? Colors.transparent,
                   )
                 : widget.tint,

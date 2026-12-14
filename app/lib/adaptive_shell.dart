@@ -258,7 +258,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: selected
-                      ? p.accentTint
+                      ? p.selectedRow
                       : (hovered ? p.fieldFill : Colors.transparent),
                   borderRadius: BorderRadius.circular(15),
                 ),
@@ -313,7 +313,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: settingsSelected
-                    ? p.accentTint
+                    ? p.selectedRow
                     : (hovered ? p.fieldFill : Colors.transparent),
               ),
               child: Container(
@@ -534,7 +534,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           decoration: BoxDecoration(
             // 选中态保持 accentTint;未选中 hover 时 fieldFill。
             color: selected
-                ? p.accentTint
+                ? p.selectedRow
                 : (hovered ? p.fieldFill : Colors.transparent),
             borderRadius: BorderRadius.circular(16),
           ),
