@@ -4,12 +4,13 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:grpc/grpc.dart';
-import 'package:pointycastle/export.dart';
 import 'package:uuid/uuid.dart';
 
 import '../generated/littlelaw.pb.dart' as pb;
 import '../generated/littlelaw.pbgrpc.dart' as pbg;
+import '../crypto/ec_keys.dart' as ec;
 import '../identity/identity.dart';
+import '../worker/crypto_worker.dart';
 import '../oob/blob.dart';
 import '../store/store.dart';
 import '../transport/auth.dart';
@@ -329,7 +330,11 @@ class PairingManager extends pbg.PairingServiceBase {
     final msg = ascii.encode(
       'pair-confirm-v1|${request.requestId}|${staged.nonce}|${identity.fingerprint}',
     );
-    if (!Identity.verifyWithCertDer(certDer, msg, request.signature)) {
+    if (!await Identity.verifyWithCertDerAsync(
+      certDer,
+      msg,
+      request.signature,
+    )) {
       return pb.PairConfirmResponse(ok: false, message: 'bad signature');
     }
     // requestPair 时查过指纹变化,暂存窗口内仍可能被其他路径抢先入账
@@ -344,7 +349,7 @@ class PairingManager extends pbg.PairingServiceBase {
     }
     // 落库令牌 = 轮换值(ECDH 派生),配对会话令牌不再兼任长期凭据。
     // 先轮换再移除暂存:轮换抛错时暂存仍在有效期内可重试。
-    final rotated = rotateSessionToken(staged.token, certDer);
+    final rotated = await rotateSessionTokenAsync(staged.token, certDer);
     _staged.remove(request.requestId);
     final p = staged.peer;
     _purgeTombstoneFor(p.deviceId);
@@ -567,7 +572,7 @@ class PairingManager extends pbg.PairingServiceBase {
         final msg = ascii.encode(
           'pair-confirm-v1|$requestId|${resp.confirmNonce}|${resp.responder.certFingerprint}',
         );
-        final sig = identity.signMessage(msg);
+        final sig = await identity.signMessageAsync(msg);
         final confirm = await client.confirmPair(
           pb.PairConfirmRequest(
             requestId: requestId,
@@ -581,7 +586,10 @@ class PairingManager extends pbg.PairingServiceBase {
         }
         final offerToken = String.fromCharCodes(resp.sessionToken);
         // 本地入账:令牌轮换为 ECDH 派生值(与响应方落库值一致)。
-        final rotated = rotateSessionToken(offerToken, resp.responder.certDer);
+        final rotated = await rotateSessionTokenAsync(
+          offerToken,
+          resp.responder.certDer,
+        );
         final r = resp.responder;
         _purgeTombstoneFor(r.deviceId);
         store.upsertPeer(
@@ -683,16 +691,34 @@ class PairingManager extends pbg.PairingServiceBase {
       certDer: blob.certDer,
     );
     if (rejection != null) throw StateError(rejection);
-    final peer = Peer(
-      deviceId: blob.deviceId,
-      deviceName: blob.deviceName,
-      platform: blob.platform,
-      certFingerprint: blob.fingerprint,
-      token: rotateSessionToken(blob.token, blob.certDer),
-      deviceModel: blob.deviceModel,
-      certDerBase64: base64Encode(blob.certDer),
-      pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+    return _finishAcceptOffer(
+      blob,
+      rotateSessionToken(blob.token, blob.certDer),
     );
+  }
+
+  /// 异步版(worker 池 ECDH):生产路径用这个。
+  Future<Peer> acceptRemoteOfferAsync(
+    OobBlob blob, {
+    Duration maxAge = const Duration(minutes: 10),
+  }) async {
+    if (!blob.isOffer) throw ArgumentError('不是 offer 引导包');
+    if (blob.age > maxAge) throw StateError('引导包已过期,请对方重新生成');
+    if (blob.deviceId == identity.deviceId) {
+      throw StateError('不能与本机配对');
+    }
+    final rejection = _ingressRejection(
+      deviceId: blob.deviceId,
+      certFingerprint: blob.fingerprint,
+      certDer: blob.certDer,
+    );
+    if (rejection != null) throw StateError(rejection);
+    final rotated = await rotateSessionTokenAsync(blob.token, blob.certDer);
+    return _finishAcceptOffer(blob, rotated);
+  }
+
+  Peer _finishAcceptOffer(OobBlob blob, String rotatedToken) {
+    final peer = _peerFromBlob(blob, rotatedToken);
     // 受邀方记住 offer 令牌:若邀请方地址可达,用它自动回传应答。
     _pendingOfferTokenForDelivery = blob.token;
     _purgeTombstoneFor(peer.deviceId);
@@ -701,8 +727,34 @@ class PairingManager extends pbg.PairingServiceBase {
     return peer;
   }
 
+  Peer _peerFromBlob(OobBlob blob, String rotatedToken) => Peer(
+    deviceId: blob.deviceId,
+    deviceName: blob.deviceName,
+    platform: blob.platform,
+    certFingerprint: blob.fingerprint,
+    token: rotatedToken,
+    deviceModel: blob.deviceModel,
+    certDerBase64: base64Encode(blob.certDer),
+    pairedAtMs: DateTime.now().millisecondsSinceEpoch,
+  );
+
   /// (邀请方)应用对方的 answer 引导包:校验令牌回显后入账。
   Peer acceptRemoteAnswer(OobBlob blob) {
+    _validateAnswer(blob);
+    return _finishAcceptAnswer(
+      blob,
+      rotateSessionToken(blob.token, blob.certDer),
+    );
+  }
+
+  /// 异步版(worker 池 ECDH):生产路径用这个。
+  Future<Peer> acceptRemoteAnswerAsync(OobBlob blob) async {
+    _validateAnswer(blob);
+    final rotated = await rotateSessionTokenAsync(blob.token, blob.certDer);
+    return _finishAcceptAnswer(blob, rotated);
+  }
+
+  void _validateAnswer(OobBlob blob) {
     if (!blob.isAnswer) throw ArgumentError('不是 answer 引导包');
     if (blob.deviceId == identity.deviceId) {
       throw StateError('不能与本机配对');
@@ -728,16 +780,10 @@ class PairingManager extends pbg.PairingServiceBase {
       certDer: blob.certDer,
     );
     if (rejection != null) throw StateError(rejection);
-    final peer = Peer(
-      deviceId: blob.deviceId,
-      deviceName: blob.deviceName,
-      platform: blob.platform,
-      certFingerprint: blob.fingerprint,
-      token: rotateSessionToken(pending, blob.certDer),
-      deviceModel: blob.deviceModel,
-      certDerBase64: base64Encode(blob.certDer),
-      pairedAtMs: DateTime.now().millisecondsSinceEpoch,
-    );
+  }
+
+  Peer _finishAcceptAnswer(OobBlob blob, String rotatedToken) {
+    final peer = _peerFromBlob(blob, rotatedToken);
     _pendingOfferToken = null;
     _pendingOfferAt = null;
     _purgeTombstoneFor(peer.deviceId);
@@ -821,7 +867,10 @@ class PairingManager extends pbg.PairingServiceBase {
     }
     final offerToken = Auth.newToken();
     // 先轮换再作废一次性令牌:轮换抛错时窗口未被烧掉。
-    final rotated = rotateSessionToken(offerToken, requester.certDer);
+    final rotated = await rotateSessionTokenAsync(
+      offerToken,
+      requester.certDer,
+    );
     // 一次性:用后立即作废。
     _tapToken = null;
     _tapTokenAt = null;
@@ -894,7 +943,10 @@ class PairingManager extends pbg.PairingServiceBase {
       );
       if (rejection != null) return PairResult.rejected(rejection);
       final offerToken = String.fromCharCodes(resp.sessionToken);
-      final rotated = rotateSessionToken(offerToken, resp.responder.certDer);
+      final rotated = await rotateSessionTokenAsync(
+        offerToken,
+        resp.responder.certDer,
+      );
       final r = resp.responder;
       _purgeTombstoneFor(r.deviceId);
       store.upsertPeer(
@@ -1044,19 +1096,36 @@ class PairingManager extends pbg.PairingServiceBase {
         'peer cert missing; upgrade the other device and re-pair',
       );
     }
-    final BigInt shared;
+    final Uint8List shared;
     try {
-      final pub = Identity.ecPublicKeyOfCertDer(peerCertDer);
-      final priv = Identity.ecPrivateKeyOfPem(identity.keyPem);
-      final agreement = ECDHBasicAgreement()..init(priv);
-      shared = agreement.calculateAgreement(pub);
+      shared = ec.ecdhSharedSecret(identity.keyPem, peerCertDer);
     } catch (e) {
       throw StateError('peer cert invalid; cannot derive session token: $e');
     }
-    final material = [
-      ...bigToFixedBytes(shared, 32),
-      ...utf8.encode('|$offerToken'),
-    ];
+    return _rotatedToken(offerToken, shared);
+  }
+
+  /// 异步版:ECDH 在 worker 池执行,结果与同步版逐字节一致。
+  Future<String> rotateSessionTokenAsync(
+    String offerToken,
+    List<int> peerCertDer,
+  ) async {
+    if (peerCertDer.isEmpty) {
+      throw ArgumentError(
+        'peer cert missing; upgrade the other device and re-pair',
+      );
+    }
+    final Uint8List shared;
+    try {
+      shared = await CryptoWorker.ecdh(identity.keyPem, peerCertDer);
+    } catch (e) {
+      throw StateError('peer cert invalid; cannot derive session token: $e');
+    }
+    return _rotatedToken(offerToken, shared);
+  }
+
+  String _rotatedToken(String offerToken, Uint8List shared32) {
+    final material = [...shared32, ...utf8.encode('|$offerToken')];
     return sha256.convert(utf8.encode('ll-token-v2|') + material).toString();
   }
 }

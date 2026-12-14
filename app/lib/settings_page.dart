@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:littlelaw_core/littlelaw_core.dart' show runLlBench;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -56,6 +57,8 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  bool _benchBusy = false;
+  List<String> _benchLines = const [];
   // 急切初始化:_load 完成前离开页面时 dispose 无条件释放,
   // 不依赖 _loaded 标志猜控制器是否已创建。
   final _iceCtrl = TextEditingController();
@@ -274,10 +277,52 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ],
           ),
+          const SectionHeader('性能诊断'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.speed_outlined,
+                title: '运行性能基准',
+                subtitle: '哈希 / 加密 / 签名吞吐与主线程阻塞(约 10 秒)',
+                chevron: !_benchBusy,
+                trailing: _benchBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+                onTap: _benchBusy ? null : _runBench,
+              ),
+              for (final line in _benchLines)
+                GlassRow(
+                  icon: Icons.bar_chart_outlined,
+                  title: line,
+                ),
+            ],
+          ),
           const SizedBox(height: GlassSpace.xxl),
         ],
       ),
     );
+  }
+
+  Future<void> _runBench() async {
+    if (_benchBusy) return;
+    setState(() {
+      _benchBusy = true;
+      _benchLines = const [];
+    });
+    try {
+      final results = await runLlBench();
+      if (!mounted) return;
+      setState(() => _benchLines = [for (final r in results) '$r']);
+    } catch (e) {
+      showToast('性能基准失败: $e', type: ToastType.error);
+    } finally {
+      _benchBusy = false;
+      if (mounted) setState(() {});
+    }
   }
 
   // ------------------------------------------------------------ 备份 / 恢复
