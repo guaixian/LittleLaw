@@ -129,7 +129,8 @@ Future<void> applyAvatarChoice(
   LittleLawEngine engine,
   AvatarChoice choice,
 ) async {
-  final bytes = BuiltinAssets.bytesOf(choice.b64);
+  final raw = BuiltinAssets.bytesOf(choice.b64);
+  final bytes = await Avatars.toPng(raw) ?? raw;
   final syncBytes = await Avatars.encodeCapped(bytes);
   Avatars.invalidate();
   await engine.setMyAvatar(bytes, syncBytes: syncBytes);
@@ -237,7 +238,11 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         if (widget.firstRun)
                           TextButton(
                             onPressed: _busy ? null : _skip,
-                            child: const Text('跳过'),
+                            child: Text(
+                              '跳过',
+                              style: GlassText.body(p)
+                                  .copyWith(color: p.accent),
+                            ),
                           ),
                       ],
                     ),
@@ -271,6 +276,8 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                             child: Image(
                               image: _selected.image,
                               fit: BoxFit.cover,
+                              width: double.infinity,
+                              height: double.infinity,
                             ),
                           ),
                         ),
@@ -382,7 +389,12 @@ class _AvatarTile extends StatelessWidget {
               ),
               padding: EdgeInsets.all(selected ? 3 : 0),
               child: ClipOval(
-                child: Image(image: choice.image, fit: BoxFit.cover),
+                child: Image(
+                  image: choice.image,
+                  fit: BoxFit.cover,
+                  width: double.infinity,
+                  height: double.infinity,
+                ),
               ),
             ),
           ),
