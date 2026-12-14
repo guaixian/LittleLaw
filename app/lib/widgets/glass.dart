@@ -18,8 +18,9 @@ import '../theme/glass_tokens.dart';
 ///  * 不使用水波纹;按压只做 0.985 缩放 + 触感反馈。
 /// ---------------------------------------------------------------------------
 
-/// 页面背景:中性实色(去塑料重构:砍彩色渐变与光晕 blob,
-/// 玻璃只留功能层,内容区实色 + 细分隔线)。
+/// 页面背景:氛围 mesh——皮肤微染暖纸渐变 + 三团低饱和光晕,
+/// 给玻璃功能层提供可折射的内容,又不像纯白那样寡淡。
+/// 光晕静态绘制(无动画定时器),滚动性能不受影响。
 class GlassBackground extends StatelessWidget {
   const GlassBackground({super.key, this.child, this.repaint = true});
 
@@ -29,9 +30,39 @@ class GlassBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    Widget bg = ColoredBox(color: p.canvas, child: child);
+    Widget bg = DecoratedBox(
+      decoration: BoxDecoration(gradient: p.backgroundGradient),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _blob(p.blobBlue, const Alignment(-1.15, -0.95), 0.95),
+          _blob(p.blobPurple, const Alignment(1.2, -0.55), 0.85),
+          _blob(p.blobPink, const Alignment(0.55, 1.2), 0.9),
+          ?child,
+        ],
+      ),
+    );
     if (repaint) bg = RepaintBoundary(child: bg);
     return bg;
+  }
+
+  Widget _blob(Color color, Alignment align, double scale) {
+    return Align(
+      alignment: align,
+      child: FractionallySizedBox(
+        widthFactor: scale,
+        heightFactor: scale,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: RadialGradient(
+              colors: [color, color.withValues(alpha: 0)],
+              stops: const [0, 1],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

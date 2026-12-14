@@ -27,6 +27,7 @@ import 'i18n.dart';
 import 'intro_page.dart';
 import 'message_notifications.dart';
 import 'messages_page.dart';
+import 'pins.dart';
 import 'profile_setup.dart';
 import 'push_wake.dart';
 import 'quick_pair_page.dart';
@@ -59,7 +60,8 @@ Future<void> main(List<String> args) async {
   }
   await themeController.load();
   await glassEffects.load(); // 性能模式偏好
-  await ProfilePrefs.load(); // 个性签名/聊天壁纸
+  await ProfilePrefs.load();
+  await Pins.load(); // 个性签名/聊天壁纸
   await L10n.load(); // 语言设置(跟随系统/中文/English)
   runApp(const LittleLawApp());
 }
@@ -641,6 +643,8 @@ class _HomeShellState extends State<HomeShell> {
     MessagesPage(
       engine: _engine!,
       onOpenContacts: () => setState(() => _index = 2),
+      onOpenDiscovery: () => setState(() => _index = 1),
+      onOpenProfile: () => setState(() => _index = 3),
     ),
     const DevicesPage(view: DevicesView.discovery),
     const ContactsPage(),

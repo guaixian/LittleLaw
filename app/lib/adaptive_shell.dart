@@ -11,6 +11,8 @@ import 'group_create_page.dart';
 import 'group_info_page.dart';
 import 'i18n.dart';
 import 'main.dart' show ContactsPage, DevicesPage, DevicesView, ProfilePage;
+import 'pins.dart';
+import 'profile_setup.dart';
 import 'search_page.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
@@ -59,6 +61,9 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     super.initState();
     // 转发等场景请求在三栏内打开目标会话(见 globals.requestDesktopChat)。
     desktopChatRequest.addListener(_onDesktopChatRequest);
+    Pins.load();
+    Pins.pinned.addListener(_onPinsChanged);
+    ProfilePrefs.signature.addListener(_onPinsChanged);
     final e = activeEngine!;
     _subscriptions.add(
       e.events.listen((ev) {
@@ -82,6 +87,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         }
       }),
     );
+  }
+
+  void _onPinsChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onDesktopChatRequest() {
@@ -356,9 +365,17 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: selected
-                      ? p.selectedRow
-                      : (hovered ? p.fieldFill : Colors.transparent),
-                  borderRadius: BorderRadius.circular(12),
+                      ? Colors.white.withValues(alpha: 0.20)
+                      : (hovered
+                            ? Colors.white.withValues(alpha: 0.10)
+                            : Colors.transparent),
+                  borderRadius: BorderRadius.circular(13),
+                  border: selected
+                      ? Border.all(
+                          color: Colors.white.withValues(alpha: 0.35),
+                          width: 0.8,
+                        )
+                      : null,
                 ),
                 child: ValueListenableBuilder<int>(
                   valueListenable: unreadCount,
@@ -372,8 +389,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                           icon,
                           size: 22,
                           color: selected
-                              ? p.accent
-                              : (hovered ? p.textPrimary : p.textSecondary),
+                              ? Colors.white
+                              : Colors.white.withValues(
+                                  alpha: hovered ? 0.92 : 0.58,
+                                ),
                         ),
                       ),
                       if (index == 0 && count > 0)
@@ -411,8 +430,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
                 color: settingsSelected
-                    ? p.selectedRow
-                    : (hovered ? p.fieldFill : Colors.transparent),
+                    ? Colors.white.withValues(alpha: 0.20)
+                    : (hovered
+                          ? Colors.white.withValues(alpha: 0.10)
+                          : Colors.transparent),
               ),
               child: Container(
                 width: 40,
@@ -421,7 +442,9 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                   borderRadius: BorderRadius.circular(11),
                   color: avatar == null ? p.accent : null,
                   border: Border.all(
-                    color: settingsSelected ? p.accent : p.cardBorder,
+                    color: Colors.white.withValues(
+                      alpha: settingsSelected ? 0.9 : 0.45,
+                    ),
                     width: settingsSelected ? 2 : 1.5,
                   ),
                   image: avatar != null
@@ -439,10 +462,16 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
 
     return Container(
-      width: 60,
+      width: 68,
       decoration: BoxDecoration(
-        color: p.navRail,
-        border: Border(right: BorderSide(color: p.separator, width: 0.5)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            p.navRail,
+            Color.alphaBlend(p.accentAlt.withValues(alpha: 0.35), p.navRail),
+          ],
+        ),
       ),
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
@@ -462,6 +491,98 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   /// 会话列表:只列会话条目——全部群 + 有消息的 1:1,按最后消息
   /// 时间排序。已配对无会话设备归联系人页、附近设备归发现页,
   /// 中栏不再各复制一份(解绑入口在联系人页与会话右键菜单)。
+
+  /// 会话分组:置顶 / 群聊 / 单聊(组内保持最近优先)。
+  List<(String, List<_ConvEntry>)> _grouped(List<_ConvEntry> entries) {
+    final pinned = entries.where((e) => Pins.isPinned(e.key)).toList();
+    final groups = entries
+        .where((e) => e.isGroup && !Pins.isPinned(e.key))
+        .toList();
+    final chats = entries
+        .where((e) => !e.isGroup && !Pins.isPinned(e.key))
+        .toList();
+    return [
+      if (pinned.isNotEmpty) ('置顶', pinned),
+      if (groups.isNotEmpty) ('群聊', groups),
+      if (chats.isNotEmpty) ('单聊', chats),
+    ];
+  }
+
+  /// 中栏顶部个人卡:头像 + 昵称 + 签名 + 在线/加密状态。
+  Widget _personalCard(GlassPalette p) {
+    final avatar = Avatars.imageOf(engine);
+    final online = engine.peers.where((e) => engine.isOnline(e.deviceId)).length;
+    final sig = ProfilePrefs.signature.value;
+    return GestureDetector(
+      onTap: () => _selectTab(3),
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 14, 14, 4),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: p.accentGradient,
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: [
+            BoxShadow(
+              color: p.accent.withValues(alpha: 0.34),
+              blurRadius: 24,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  width: 2,
+                ),
+                color: Colors.white.withValues(alpha: 0.22),
+                image: avatar != null
+                    ? DecorationImage(image: avatar, fit: BoxFit.cover)
+                    : null,
+              ),
+              child: avatar == null
+                  ? const Icon(Icons.person, color: Colors.white, size: 26)
+                  : null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    engine.identity.deviceName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GlassText.title3(p).copyWith(color: Colors.white),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    sig.isNotEmpty ? sig : '端到端加密 · $online 台在线',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: GlassText.caption(p).copyWith(
+                      color: Colors.white.withValues(alpha: 0.86),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.lock_rounded,
+              size: 16,
+              color: Colors.white.withValues(alpha: 0.85),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _conversationPane(GlassPalette p) {
     final summaries = engine.conversationSummaries();
     final summaryByConv = {for (final s in summaries) s.convId: s};
@@ -507,11 +628,16 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
 
     return Container(
       decoration: BoxDecoration(
-        color: p.cardTop,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [p.gradientTop, p.canvas],
+        ),
         border: Border(right: BorderSide(color: p.separator, width: 0.5)),
       ),
       child: Column(
         children: [
+          _personalCard(p),
           // 头部:标题 + 搜索 + 新建群。
           Padding(
             padding: const EdgeInsets.fromLTRB(
@@ -590,13 +716,25 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                       ],
                     ),
                   )
-                : ListView.builder(
-                    itemCount: entries.length,
-                    itemBuilder: (ctx, i) {
-                      final e = entries[i];
-                      final selected = _activeKey == e.key && _tab == 0;
-                      return _convTile(e, selected, p);
-                    },
+                : ListView(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    children: [
+                      for (final (label, group) in _grouped(entries)) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+                          child: Text(
+                            label,
+                            style: GlassText.caption(p).copyWith(
+                              color: p.textSecondary,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                        for (final e in group)
+                          _convTile(e, _activeKey == e.key && _tab == 0, p),
+                      ],
+                    ],
                   ),
           ),
         ],
@@ -638,15 +776,19 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         onSecondaryTapDown: (d) => _convMenu(e, d.globalPosition),
         child: AnimatedContainer(
           duration: GlassMotion.tint,
-          padding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 11,
-          ),
+          margin: const EdgeInsets.fromLTRB(10, 3, 10, 3),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
-            // 选中态保持 accentTint;未选中 hover 时 fieldFill。
             color: selected
                 ? p.selectedRow
-                : (hovered ? p.hoverRow : Colors.transparent),
+                : (hovered ? p.hoverRow : p.cardTop.withValues(alpha: 0.55)),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected
+                  ? p.accent.withValues(alpha: 0.35)
+                  : p.cardBorder,
+              width: 0.8,
+            ),
           ),
           child: Row(
             children: [
@@ -757,6 +899,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           title: e.title,
           width: 196,
           actions: [
+            GlassMenuAction(
+              label: Pins.isPinned(e.key) ? '取消置顶' : '置顶会话',
+              icon: Icons.push_pin_outlined,
+              onTap: () => Pins.toggle(e.key),
+            ),
             GlassMenuAction(
               label: '详情',
               icon: Icons.info_outline_rounded,

@@ -66,7 +66,8 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text(L10n.t('nav.home')), findsOneWidget);
+      // 首页顶部为个人卡(昵称),不再是「首页」大标题。
+      expect(find.text('Peer B'), findsOneWidget);
       expect(find.text(L10n.t('messages.emptyTitle')), findsOneWidget);
       await tester.tap(find.text(L10n.t('messages.openContacts')));
       expect(openedContacts, 1);
@@ -86,7 +87,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      expect(find.text('Peer A'), findsOneWidget);
+      // Peer A 同时出现在在线设备条与会话卡片。
+      expect(find.text('Peer A'), findsWidgets);
       expect(find.text('latest hello'), findsOneWidget);
       expect(
         tester.widgetList<GlassBadge>(find.byType(GlassBadge)).single.count,
