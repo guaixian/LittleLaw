@@ -34,7 +34,9 @@ class AdaptiveHomeShell extends StatefulWidget {
 }
 
 class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
-  int _tab = 0; // 0=首页 1=发现 2=联系人 3=设置(底部头像)
+  int _tab = 0;
+  double _paneWidth = 320; // 会话栏宽,可拖拽 280–420
+  bool _detailOpen = false; // 0=首页 1=发现 2=联系人 3=设置(底部头像)
   String? _activeKey; // 打开的会话(群 ID 或对方设备 ID)
 
   /// 搜索定位目标消息(requestDesktopChat 携带);传给 ChatPage 并
@@ -159,17 +161,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         autofocus: true,
         child: Scaffold(
           backgroundColor: p.canvas,
-          body: Stack(
+          body: Row(
             children: [
-              const Positioned.fill(child: GlassBackground()),
-              Positioned.fill(
-                child: Row(
-                  children: [
-                    _iconRail(p),
-                    Expanded(child: _tabBody(p)),
-                  ],
-                ),
-              ),
+              _iconRail(p),
+              Expanded(child: _tabBody(p)),
             ],
           ),
         ),
@@ -190,8 +185,10 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       children: [
         Row(
           children: [
-            SizedBox(width: 328, child: _conversationPane(p)),
+            SizedBox(width: _paneWidth, child: _conversationPane(p)),
+            _dragHandle(p),
             Expanded(child: _rightPane(p)),
+            if (_detailOpen && _activeKey != null) _detailDrawer(p),
           ],
         ),
         pane(
@@ -220,16 +217,117 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
   }
 
+  Widget _dragHandle(GlassPalette p) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragUpdate: (d) => setState(() {
+          _paneWidth = (_paneWidth + d.delta.dx).clamp(280.0, 420.0);
+        }),
+        child: Container(width: 5, color: Colors.transparent),
+      ),
+    );
+  }
+
+  /// 详情抽屉(QQ/微信式右侧资料栏):头像/名称/状态 + 常用操作。
+  Widget _detailDrawer(GlassPalette p) {
+    final key = _activeKey!;
+    final g = engine.groupById(key);
+    final peer = g == null ? engine.peerById(key) : null;
+    final title = g?.name ?? peer?.deviceName ?? '';
+    final img = g != null
+        ? Avatars.imageOf(engine, groupId: key)
+        : Avatars.imageOf(engine, peerId: key);
+    final online = peer != null && engine.isOnline(peer.deviceId);
+    return Container(
+      width: 280,
+      decoration: BoxDecoration(
+        color: p.cardTop,
+        border: Border(left: BorderSide(color: p.separator, width: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 8),
+            child: Row(
+              children: [
+                Expanded(child: Text('详情', style: GlassText.headline(p))),
+                GlassIconButton(
+                  icon: Icons.close_rounded,
+                  size: 34,
+                  iconSize: 18,
+                  onPressed: () => setState(() => _detailOpen = false),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: CircleAvatar(
+              radius: 36,
+              backgroundColor: p.chipFill,
+              backgroundImage: img,
+              child: img == null
+                  ? Icon(
+                      g != null
+                          ? Icons.groups_outlined
+                          : Icons.smartphone,
+                      size: 32,
+                      color: p.textSecondary,
+                    )
+                  : null,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(title,
+              textAlign: TextAlign.center, style: GlassText.title3(p)),
+          const SizedBox(height: 4),
+          Text(
+            g != null
+                ? '${g.memberIds.length} 位成员'
+                : (online ? '在线' : '离线'),
+            textAlign: TextAlign.center,
+            style: GlassText.caption(p),
+          ),
+          const SizedBox(height: 20),
+          Divider(height: 0.5, thickness: 0.5, color: p.separator),
+          if (g != null)
+            GlassRow(
+              icon: Icons.info_outline_rounded,
+              title: L10n.t('group.info'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => GroupInfoPage(engine: engine, groupId: key))),
+            ),
+          GlassRow(
+            icon: Icons.delete_sweep_outlined,
+            title: L10n.t('chat.clearAll'),
+            onTap: () => _confirmClear(_ConvEntry(
+                key: key,
+                isGroup: g != null,
+                title: title,
+                atMs: 0,
+                unread: 0,
+                preview: '')),
+          ),
+          if (peer != null)
+            GlassRow(
+              icon: Icons.link_off_outlined,
+              title: L10n.t('devices.unpair'),
+              onTap: () => _confirmUnpair(key, title),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// 发现/联系人/设置页:独占剩余宽度,玻璃壳内限宽 760 居中。
   /// 不再自带标题行——页内(embedded)自带标题,外壳重复一遍只会
   /// 层层叠标题;三页统一同一限宽,不再 860/760 两套标准。
   Widget _standalonePane(GlassPalette p, {required Widget child}) {
-    return GlassContainer(
-      margin: const EdgeInsets.fromLTRB(4, 10, 10, 10),
-      radius: GlassRadius.card + 2,
-      borderColor: p.separator,
-      shadow: false,
-      padding: EdgeInsets.zero,
+    return ColoredBox(
+      color: p.canvas,
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
@@ -253,14 +351,14 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               onTap: () => _selectTab(index),
               child: AnimatedContainer(
                 duration: GlassMotion.tint,
-                width: 46,
-                height: 46,
+                width: 42,
+                height: 42,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: selected
                       ? p.selectedRow
                       : (hovered ? p.fieldFill : Colors.transparent),
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: ValueListenableBuilder<int>(
                   valueListenable: unreadCount,
@@ -307,21 +405,21 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             onTap: () => _selectTab(3),
             child: AnimatedContainer(
               duration: GlassMotion.tint,
-              width: 50,
-              height: 50,
+              width: 46,
+              height: 46,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                shape: BoxShape.circle,
+                borderRadius: BorderRadius.circular(14),
                 color: settingsSelected
                     ? p.selectedRow
                     : (hovered ? p.fieldFill : Colors.transparent),
               ),
               child: Container(
-                width: 44,
-                height: 44,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: avatar == null ? p.accentGradient : null,
+                  borderRadius: BorderRadius.circular(11),
+                  color: avatar == null ? p.accent : null,
                   border: Border.all(
                     color: settingsSelected ? p.accent : p.cardBorder,
                     width: settingsSelected ? 2 : 1.5,
@@ -341,7 +439,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
 
     return Container(
-      width: 78,
+      width: 60,
+      decoration: BoxDecoration(
+        color: p.navRail,
+        border: Border(right: BorderSide(color: p.separator, width: 0.5)),
+      ),
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
         children: [
@@ -403,12 +505,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     }
     entries.sort((a, b) => b.atMs.compareTo(a.atMs));
 
-    return GlassContainer(
-      margin: const EdgeInsets.fromLTRB(4, 10, 8, 10),
-      radius: GlassRadius.card + 2,
-      borderColor: p.separator,
-      shadow: false,
-      padding: EdgeInsets.zero,
+    return Container(
+      decoration: BoxDecoration(
+        color: p.cardTop,
+        border: Border(right: BorderSide(color: p.separator, width: 0.5)),
+      ),
       child: Column(
         children: [
           // 头部:标题 + 搜索 + 新建群。
@@ -422,22 +523,14 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             child: Row(
               children: [
                 Expanded(
-                  child: Text(L10n.t('nav.home'), style: GlassText.title3(p)),
-                ),
-                GlassIconButton(
-                  tooltip: L10n.t('common.search'),
-                  icon: Icons.search_rounded,
-                  size: 38,
-                  iconSize: 19,
-                  color: p.accent,
-                  onPressed: _openSearch,
+                  child: Text(L10n.t('nav.home'), style: GlassText.headline(p)),
                 ),
                 GlassIconButton(
                   tooltip: L10n.t('devices.newGroup'),
                   icon: Icons.group_add_outlined,
                   size: 38,
                   iconSize: 19,
-                  color: p.accent,
+                  color: p.textSecondary,
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute(
                       builder: (_) => GroupCreatePage(engine: engine),
@@ -445,6 +538,28 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                   ),
                 ),
               ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 10),
+            child: GestureDetector(
+              onTap: _openSearch,
+              child: Container(
+                height: 32,
+                decoration: BoxDecoration(
+                  color: p.fieldFill,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.search_rounded, size: 16, color: p.textMuted),
+                    const SizedBox(width: 5),
+                    Text(L10n.t('common.search'),
+                        style: GlassText.label(p).copyWith(color: p.textMuted)),
+                  ],
+                ),
+              ),
             ),
           ),
           Divider(height: 0.5, thickness: 0.5, color: p.separator),
@@ -523,30 +638,32 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         onSecondaryTapDown: (d) => _convMenu(e, d.globalPosition),
         child: AnimatedContainer(
           duration: GlassMotion.tint,
-          margin: const EdgeInsets.symmetric(
-            horizontal: GlassSpace.sm,
-            vertical: 1,
-          ),
           padding: const EdgeInsets.symmetric(
-            horizontal: GlassSpace.sm,
-            vertical: GlassSpace.sm,
+            horizontal: 14,
+            vertical: 11,
           ),
           decoration: BoxDecoration(
             // 选中态保持 accentTint;未选中 hover 时 fieldFill。
             color: selected
                 ? p.selectedRow
-                : (hovered ? p.fieldFill : Colors.transparent),
-            borderRadius: BorderRadius.circular(16),
+                : (hovered ? p.hoverRow : Colors.transparent),
           ),
           child: Row(
             children: [
               Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  CircleAvatar(
-                    radius: 21,
-                    backgroundColor: e.isGroup ? p.accentTint : p.chipFill,
-                    backgroundImage: img,
+                  Container(
+                    width: 44,
+                    height: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: p.chipFill,
+                      borderRadius: BorderRadius.circular(10),
+                      image: img != null
+                          ? DecorationImage(image: img, fit: BoxFit.cover)
+                          : null,
+                    ),
                     child: img == null
                         ? Icon(
                             e.isGroup
@@ -554,8 +671,8 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                                 : (isPhone
                                       ? Icons.smartphone
                                       : Icons.computer_outlined),
-                            size: 20,
-                            color: p.accent,
+                            size: 21,
+                            color: p.textSecondary,
                           )
                         : null,
                   ),
@@ -640,6 +757,14 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           title: e.title,
           width: 196,
           actions: [
+            GlassMenuAction(
+              label: '详情',
+              icon: Icons.info_outline_rounded,
+              onTap: () => setState(() {
+                _activeKey = e.key;
+                _detailOpen = true;
+              }),
+            ),
             if (e.isGroup)
               GlassMenuAction(
                 label: L10n.t('group.info'),
@@ -757,14 +882,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     }
     if (_activeKey == null) {
       // 空态直接坐在页面渐变上:整块白玻璃会让宽屏看起来发灰。
-      return const Padding(
-        padding: EdgeInsets.fromLTRB(0, 10, 10, 10),
-        child: EmptyState(
+      return const EmptyState(
           icon: Icons.lock_outline_rounded,
           title: '端到端加密',
           message: '选择左侧会话开始聊天',
-        ),
-      );
+        );
     }
     final key = _activeKey!;
     final g = engine.groupById(key);
@@ -773,11 +895,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       // key:桌面三栏切换会话时同类型 widget 会复用旧 State
       // (标题 B、消息列表却是 A 的内容)——按会话 key 强制重建;
       // highlight 一并拼进 key,同会话再次搜索定位也能重建重滚。
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(GlassRadius.card + 2),
-          child: ChatPage(
+      return ColoredBox(color: p.chatCanvas, child: ChatPage(
             key: ValueKey('g:$key:${_highlightMsgId ?? ''}'),
             peer: peerForGroupChat(engine, g),
             engine: engine,
@@ -790,16 +908,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               _highlightMsgId = null;
             }),
           ),
-        ),
       );
     }
     final peer = engine.peerById(key);
     if (peer != null) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(0, 10, 10, 10),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(GlassRadius.card + 2),
-          child: ChatPage(
+      return ColoredBox(color: p.chatCanvas, child: ChatPage(
             key: ValueKey('p:$key:${_highlightMsgId ?? ''}'),
             peer: peer,
             engine: engine,
@@ -811,18 +924,14 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               _highlightMsgId = null;
             }),
           ),
-        ),
       );
     }
     // PeerRemoved 通常会先把 _activeKey 置空；这里兜底保证旧状态或
     // 竞态下也不会重新打开一个已解绑会话。
-    return const Padding(
-      padding: EdgeInsets.fromLTRB(0, 10, 10, 10),
-      child: EmptyState(
-        icon: Icons.link_off_outlined,
-        title: '会话已关闭',
-        message: '配对关系与本地聊天记录已清除',
-      ),
+    return const EmptyState(
+      icon: Icons.link_off_outlined,
+      title: '会话已关闭',
+      message: '配对关系与本地聊天记录已清除',
     );
   }
 }

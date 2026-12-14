@@ -1260,6 +1260,7 @@ class _ChatPageState extends State<ChatPage> {
       appBar: _selecting ? _selectionBar() : _normalBar(),
       showBack: false,
       paintBackground: !widget.embedded,
+      backgroundColor: p.chatCanvas,
       body: Center(
         child: ConstrainedBox(
           // 宽屏下聊天列限宽居中,避免气泡被拉成超长横条。
