@@ -21,53 +21,57 @@ class Skin {
   final Color primary;
   final Color accent;
 
-  LinearGradient get gradient =>
-      LinearGradient(colors: [primary, primary]);
+  LinearGradient get gradient => LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [primary, accent],
+      );
 }
 
-/// 内置皮肤(降饱和实色,单一强调)。
+/// 内置皮肤:旧配色的色彩与氛围找回来了,但每套都精修过饱和度——
+/// 双色渐变只出现在气泡/个人卡/主按钮,底色是皮肤微染的暖纸。
 class Skins {
   static const melon = Skin(
     id: 'melon',
-    name: '松针绿',
-    primary: Color(0xFF0E7C66),
-    accent: Color(0xFF0E7C66),
+    name: '薄荷汽水',
+    primary: Color(0xFF0DBD8B),
+    accent: Color(0xFF06A8C7),
   );
   static const soda = Skin(
     id: 'soda',
-    name: '陶土橙',
-    primary: Color(0xFFC75B26),
-    accent: Color(0xFFC75B26),
+    name: '蜜桃汽水',
+    primary: Color(0xFFFF7A59),
+    accent: Color(0xFFF43F6E),
   );
   static const blueberry = Skin(
     id: 'blueberry',
     name: '晴空蓝',
-    primary: Color(0xFF0A7CFF),
-    accent: Color(0xFF0A7CFF),
+    primary: Color(0xFF2E9BFF),
+    accent: Color(0xFF6366F1),
   );
   static const grape = Skin(
     id: 'grape',
-    name: '鸢尾紫',
-    primary: Color(0xFF6E56CF),
-    accent: Color(0xFF6E56CF),
+    name: '葡萄汽水',
+    primary: Color(0xFF8B5CF6),
+    accent: Color(0xFFD946A6),
   );
   static const peach = Skin(
     id: 'peach',
-    name: '蔷薇粉',
-    primary: Color(0xFFC9406B),
-    accent: Color(0xFFC9406B),
+    name: '樱花粉',
+    primary: Color(0xFFF0609A),
+    accent: Color(0xFFFB923C),
   );
   static const forest = Skin(
     id: 'forest',
-    name: '苔原绿',
-    primary: Color(0xFF3E7C4F),
-    accent: Color(0xFF3E7C4F),
+    name: '青柠森林',
+    primary: Color(0xFF10B981),
+    accent: Color(0xFF65A30D),
   );
 
   static const all = [melon, soda, blueberry, grape, peach, forest];
 
   static Skin byId(String? id) =>
-      all.firstWhere((s) => s.id == id, orElse: () => blueberry);
+      all.firstWhere((s) => s.id == id, orElse: () => melon);
 }
 
 /// 主题控制器:皮肤 + 明暗模式,持久化到本地。
@@ -75,7 +79,7 @@ class ThemeController extends ChangeNotifier {
   static const _keySkin = 'theme_skin';
   static const _keyMode = 'theme_mode';
 
-  Skin _skin = Skins.blueberry;
+  Skin _skin = Skins.melon;
   ThemeMode _mode = ThemeMode.system;
 
   Skin get skin => _skin;
