@@ -676,7 +676,16 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                     radius: 23,
                     backgroundColor: selected
                         ? Colors.white.withValues(alpha: 0.25)
-                        : p.accent,
+                        : Color(
+                            const [
+                              0xFF2AABEE,
+                              0xFF0ACF83,
+                              0xFFFF9500,
+                              0xFFAF52DE,
+                              0xFFFF2D55,
+                              0xFF5AC8FA,
+                            ][e.title.hashCode.abs() % 6],
+                          ),
                     backgroundImage: img,
                     child: img == null
                         ? Text(
