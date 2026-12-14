@@ -380,19 +380,29 @@ class LittleLawEngine {
   Future<void> dispose() async {
     _unpairRetryTimer?.cancel();
     _unpairInitialTimer?.cancel();
-    await _discoverySub?.cancel();
-    await _discoveryExpiredSub?.cancel();
-    await _peerOfflineSub?.cancel();
-    await rendezvous?.dispose();
-    await discovery.dispose();
+    // 每一步都带超时:任一子系统 dispose 挂起(等永不到达的事件/
+    // socket 关闭回调)都会让整个进程退不出去——CI core-test 曾
+    // 偶发卡数小时。关停是尽力而为,超时就继续下一步。
+    Future<void> step(Future<void>? f) async {
+      if (f == null) return;
+      try {
+        await f.timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+
+    await step(_discoverySub?.cancel());
+    await step(_discoveryExpiredSub?.cancel());
+    await step(_peerOfflineSub?.cancel());
+    await step(rendezvous?.dispose());
+    await step(discovery.dispose());
     // 回收 UPnP 端口映射(避免路由器残留)。
-    await _upnp.unmapPort();
+    await step(_upnp.unmapPort());
     // 先关闭全部通道(客户端 + 服务端流),再关停 server,避免挂起。
-    await sync.dispose();
-    await transfer.dispose();
+    await step(sync.dispose());
+    await step(transfer.dispose());
     // 清理文件解密缓存。
-    await vault?.clearCache();
-    await pairing.dispose();
+    await step(vault?.clearCache());
+    await step(pairing.dispose());
     // shutdown 超时后仍有 in-flight RPC 时,给它们一个短暂的排空窗口,
     // 避免访问已关闭的库(尽力而为;gRPC server 无强制断出接口)。
     var timedOut = false;

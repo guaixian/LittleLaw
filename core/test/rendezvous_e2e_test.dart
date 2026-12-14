@@ -197,5 +197,5 @@ void main() {
         dirB.deleteSync(recursive: true);
       } catch (_) {}
     }
-  }, timeout: const Timeout(Duration(minutes: 4)));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }

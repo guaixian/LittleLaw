@@ -277,5 +277,5 @@ void main() {
     expect(await inboxFile.exists(), isFalse);
     expect(await voiceFile.exists(), isFalse);
     expect(await srcFile.exists(), isTrue);
-  }, timeout: const Timeout(Duration(minutes: 5)));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
