@@ -45,18 +45,34 @@ class _RemotePairPageState extends State<RemotePairPage> {
   final _pasteCtrl = TextEditingController();
   bool _busy = false;
 
+  /// 局域网配对窗口是否已开启(tap 令牌已生成)。离开页面据此关窗,
+  /// 不留 2 分钟内仍有效的令牌而无人知晓。WebRTC 邀请不在此列:
+  /// 用户常离开本页去发送邀请包、再回来粘贴应答,关掉会断流程。
+  bool _lanWindowOpen = false;
+
   @override
   void dispose() {
-    _lanTimer?.cancel();
+    _closeLanWindow();
     _pasteCtrl.dispose();
     super.dispose();
   }
 
-  void _setStatus(String s) => setState(() => _status = s);
+  void _setStatus(String s) {
+    if (mounted) setState(() => _status = s);
+  }
 
   void _reportError(String prefix, Object e) {
-    setState(() => _lastError = '$prefix: $e');
+    if (mounted) setState(() => _lastError = '$prefix: $e');
     showToast('$prefix,点下方查看详情', type: ToastType.error);
+  }
+
+  /// 关闭局域网配对窗口,撤销令牌使已展示小码立即失效。
+  void _closeLanWindow() {
+    _lanTimer?.cancel();
+    _lanTimer = null;
+    if (!_lanWindowOpen) return;
+    _lanWindowOpen = false;
+    widget.rtc.engine.pairing.revokeTapToken();
   }
 
   // ---------------------------------------------------------- 创建邀请
@@ -71,6 +87,9 @@ class _RemotePairPageState extends State<RemotePairPage> {
     });
     try {
       final blob = await widget.rtc.createInvite();
+      // 生成期间离开页面:邀请仍挂在 rtc 上,回来粘贴应答照样可用,
+      // 这里只跳过 UI 更新,不 setState 已销毁的 State。
+      if (!mounted) return;
       setState(() {
         _offerBlob = blob;
         _status = '邀请已生成:发送给对方,等待其加入';
@@ -80,16 +99,24 @@ class _RemotePairPageState extends State<RemotePairPage> {
       _setStatus('创建邀请失败');
       _reportError('创建邀请失败', e);
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   /// 局域网超小配对码(tap 载荷,单张二维码)。
   Future<void> _createLanCode() async {
     setState(() => _busy = true);
+    // 先置位再 await:enableTapPairing 同步生成令牌后才挂起,
+    // 期间离开页面 dispose 才能把窗口关掉。
+    _lanWindowOpen = true;
     try {
       final engine = widget.rtc.engine;
       final payload = await engine.enableTapPairing();
+      if (!mounted) {
+        // 生成期间已离开:dispose 可能早于令牌生成,补关一次。
+        _closeLanWindow();
+        return;
+      }
       setState(() {
         _lanPayload = payload;
         _lanRemain = 120;
@@ -103,14 +130,20 @@ class _RemotePairPageState extends State<RemotePairPage> {
         }
         setState(() => _lanRemain--);
         if (_lanRemain <= 0) {
-          t.cancel();
-          setState(() => _lanPayload = null);
+          _closeLanWindow();
+          setState(() {
+            _lanPayload = null;
+            _status = '局域网配对窗口已关闭';
+          });
         }
       });
     } catch (e) {
+      // 令牌已生成但小码未展示成功:关窗,不留有效令牌。
+      _closeLanWindow();
+      if (mounted) setState(() => _lanPayload = null);
       _reportError('生成配对码失败', e);
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -123,8 +156,11 @@ class _RemotePairPageState extends State<RemotePairPage> {
     });
     try {
       final peer = await widget.rtc.acceptAnswer(_stripNl(text));
-      _setStatus('已与 ${peer.deviceName} 配对,链路建立中(数秒)…');
       showToast('已与 ${peer.deviceName} 配对', type: ToastType.success);
+      // 处理期间离开页面:配对已完成,但不再读已销毁的控制器、
+      // 也不把用户从当前页面拽进聊天页。
+      if (!mounted) return;
+      _setStatus('已与 ${peer.deviceName} 配对,链路建立中(数秒)…');
       _pasteCtrl.clear();
       // 直接进入聊天页。
       _gotoChat(peer.deviceId);
@@ -138,7 +174,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
         _reportError('应答无效', e);
       }
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -149,6 +185,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
     });
     try {
       final answer = await widget.rtc.joinInvite(_stripNl(text));
+      if (!mounted) return;
       _pasteCtrl.clear();
       if (answer.isEmpty) {
         _setStatus('已配对!应答已自动回传给邀请方,链路建立中…');
@@ -167,7 +204,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
       _setStatus('邀请无效');
       _reportError('邀请无效', e);
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -183,8 +220,9 @@ class _RemotePairPageState extends State<RemotePairPage> {
   Future<void> _importFile() async {
     try {
       final files = await FilePicker.pickFiles();
-      if (files.isEmpty) return;
+      if (files.isEmpty || !mounted) return;
       final text = utf8.decode(await files.single.readAsBytes());
+      if (!mounted) return;
       if (text.isEmpty) {
         showToast('文件内容为空', type: ToastType.error);
         return;
@@ -495,6 +533,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
               iconSize: 18,
               onPressed: () async {
                 final data = await Clipboard.getData('text/plain');
+                if (!mounted) return;
                 if (data?.text != null) _pasteCtrl.text = data!.text!;
               },
             ),

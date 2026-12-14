@@ -768,6 +768,12 @@ class PairingManager extends pbg.PairingServiceBase {
     return _tapToken!;
   }
 
+  /// 关闭免 PIN 配对窗口:撤销当前 tap 令牌,已展示载荷立即失效。
+  void revokeTapToken() {
+    _tapToken = null;
+    _tapTokenAt = null;
+  }
+
   bool _checkTapToken(String token) {
     final t = _tapToken;
     final at = _tapTokenAt;

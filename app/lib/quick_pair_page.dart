@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:nfc_manager/nfc_manager.dart';
 
+import 'blob_widgets.dart';
 import 'nfc_pair.dart';
 import 'smart_qr.dart';
 import 'theme/glass_tokens.dart';
@@ -30,27 +32,61 @@ class _QuickPairPageState extends State<QuickPairPage> {
   bool _busy = false;
   bool _nfcAvailable = false;
 
+  /// 配对窗口是否已开启(令牌已生成)。dispose/到期/失败时据此关闭,
+  /// 不留 2 分钟内仍有效的令牌而页面已离开、无人知晓。
+  bool _windowOpen = false;
+
+  /// NFC 读卡会话进行中:离开页面时主动停会话取消配对。
+  bool _nfcReading = false;
+
   @override
   void initState() {
     super.initState();
-    NfcPairManager.isAvailable().then(
-      (v) => mounted ? setState(() => _nfcAvailable = v) : null,
-    );
+    NfcPairManager.isAvailable().then((v) {
+      if (mounted) setState(() => _nfcAvailable = v);
+    });
   }
 
   @override
   void dispose() {
-    _countdown?.cancel();
+    // 离开页面即关闭配对窗口(撤销已展示的二维码/NFC 载荷)。
+    _closePairWindow();
+    if (_nfcReading) {
+      _nfcReading = false;
+      // 停 NFC 读卡会话;readAndPair 的 Future 随后超时/报错,
+      // 其续体已判 mounted,不会再 setState。
+      unawaited(NfcManager.instance.stopSession().catchError((_) {}));
+    }
     super.dispose();
   }
 
-  void _setStatus(String s) => setState(() => _status = s);
+  void _setStatus(String s) {
+    if (mounted) setState(() => _status = s);
+  }
+
+  /// 关闭配对窗口:清 NFC 广播载荷并撤销令牌,已展示载荷立即失效。
+  void _closePairWindow() {
+    _countdown?.cancel();
+    _countdown = null;
+    if (!_windowOpen) return;
+    _windowOpen = false;
+    widget.engine.pairing.revokeTapToken();
+    unawaited(NfcPairManager.disableTapToPair());
+  }
 
   /// 展示我的配对码(二维码 + Android 同时开启 NFC 广播)。
   Future<void> _showMyCode() async {
     setState(() => _busy = true);
+    // 先置位再 await:enableTapToPair 同步生成令牌后才挂起,
+    // 期间离开页面 dispose 才能把窗口关掉。
+    _windowOpen = true;
     try {
       final payload = await NfcPairManager.enableTapToPair(widget.engine);
+      if (!mounted) {
+        // 生成期间已离开:dispose 可能早于令牌生成,补关一次。
+        _closePairWindow();
+        return;
+      }
       setState(() {
         _payload = payload;
         _remainSeconds = 120;
@@ -64,16 +100,22 @@ class _QuickPairPageState extends State<QuickPairPage> {
         }
         setState(() => _remainSeconds--);
         if (_remainSeconds <= 0) {
-          t.cancel();
-          NfcPairManager.disableTapToPair();
+          _closePairWindow();
           setState(() {
             _payload = null;
             _status = '配对窗口已关闭';
           });
         }
       });
+    } catch (e) {
+      // 令牌已生成但载荷未展示成功(如 NFC 写失败):关窗,不留有效令牌。
+      _closePairWindow();
+      if (!mounted) return;
+      setState(() => _payload = null);
+      _setStatus('开启配对窗口失败: $e');
+      showToast('开启配对窗口失败: $e', type: ToastType.error);
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -128,8 +170,10 @@ class _QuickPairPageState extends State<QuickPairPage> {
       _busy = true;
       _status = '请将本机靠近对方手机背部…';
     });
+    _nfcReading = true;
     try {
       final r = await NfcPairManager.readAndPair(widget.engine);
+      if (!mounted) return;
       _setStatus(
         r.accepted
             ? '已与 ${r.peerInfo?.deviceName ?? "对方"} 完成配对'
@@ -141,8 +185,13 @@ class _QuickPairPageState extends State<QuickPairPage> {
             : '配对失败: ${r.message}',
         type: r.accepted ? ToastType.success : ToastType.error,
       );
+    } catch (e) {
+      if (!mounted) return;
+      _setStatus('配对失败: $e');
+      showToast('配对失败: $e', type: ToastType.error);
     } finally {
-      setState(() => _busy = false);
+      _nfcReading = false;
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -299,6 +348,7 @@ class _QrScanPage extends StatelessWidget {
       body: ClipRRect(
         borderRadius: BorderRadius.circular(GlassRadius.card),
         child: MobileScanner(
+          errorBuilder: (ctx, error) => ScannerErrorView(error: error),
           onDetect: (capture) {
             if (done) return;
             for (final code in capture.barcodes) {

@@ -44,6 +44,12 @@ class _IntroPageState extends State<IntroPage> {
     ),
   ];
 
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
   void _next() {
     if (_page == _pages.length - 1) {
       widget.onDone();
@@ -78,7 +84,9 @@ class _IntroPageState extends State<IntroPage> {
                   child: PageView.builder(
                     controller: _controller,
                     itemCount: _pages.length,
-                    onPageChanged: (i) => setState(() => _page = i),
+                    onPageChanged: (i) {
+                      if (mounted) setState(() => _page = i);
+                    },
                     itemBuilder: (ctx, i) {
                       final (icon, title, body) = _pages[i];
                       return Padding(

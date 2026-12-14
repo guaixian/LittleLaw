@@ -18,7 +18,16 @@ import 'widgets/glass.dart';
 /// 桌面端三栏外壳(Telegram/微信 PC 式):
 /// 玻璃图标栏 | 会话列表(或连接/我的) | 聊天面板。
 class AdaptiveHomeShell extends StatefulWidget {
-  const AdaptiveHomeShell({super.key});
+  const AdaptiveHomeShell({super.key, this.visible = true});
+
+  /// 外壳当前是否可见(宽屏)。窄屏时外壳被 Offstage 保活以保留
+  /// _activeKey/_tab/列表滚动,但嵌入 ChatPage 必须真正卸载:
+  /// Offstage 只是不绘制,ChatPage 的事件监听照常 markRead 并占用
+  /// activeChatKey,会把用户没在看的会话未读清掉、抑制通知。
+  /// 取舍:卸载即丢嵌入会话草稿/滚动(靠 _activeKey 在恢复宽屏时
+  /// 重建会话);壳内切 Tab 则用 IndexedStack 保活,不丢草稿。
+  /// 彻底解法需 ChatPage 支持 visible 标志/草稿持久化(见集成说明)。
+  final bool visible;
 
   @override
   State<AdaptiveHomeShell> createState() => _AdaptiveHomeShellState();
@@ -27,6 +36,10 @@ class AdaptiveHomeShell extends StatefulWidget {
 class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   int _tab = 0; // 0=首页 1=发现 2=联系人 3=设置
   String? _activeKey; // 打开的会话(群 ID 或对方设备 ID)
+
+  /// 已访问过的 Tab(IndexedStack 保活;未访问的不提前构建,
+  /// 避免启动即拉起发现/联系人/设置的订阅与静默检查更新)。
+  final _visitedTabs = <int>{0};
   final _subscriptions = <StreamSubscription>[];
   final _discovered = <String, DiscoveredDevice>{};
 
@@ -42,6 +55,8 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   @override
   void initState() {
     super.initState();
+    // 转发等场景请求在三栏内打开目标会话(见 globals.requestDesktopChat)。
+    desktopChatRequest.addListener(_onDesktopChatRequest);
     final e = activeEngine!;
     _subscriptions.add(
       e.events.listen((ev) {
@@ -86,6 +101,20 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
   }
 
+  void _onDesktopChatRequest() {
+    final req = desktopChatRequest.value;
+    if (req == null || !mounted) return;
+    // 目标已不存在(刚解绑/退群)则不切换,避免右栏落入墓碑空态。
+    final exists = req.isGroup
+        ? engine.groupById(req.key) != null
+        : engine.peerById(req.key) != null;
+    if (!exists) return;
+    setState(() {
+      _tab = 0;
+      _activeKey = req.key;
+    });
+  }
+
   void _scheduleRefresh() {
     if (!mounted) return;
     _refreshTimer?.cancel();
@@ -96,6 +125,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
 
   @override
   void dispose() {
+    desktopChatRequest.removeListener(_onDesktopChatRequest);
     _refreshTimer?.cancel();
     for (final s in _subscriptions) {
       s.cancel();
@@ -125,32 +155,51 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   }
 
   Widget _tabBody(GlassPalette p) {
-    return switch (_tab) {
-      1 => _standalonePane(
-        p,
-        title: L10n.t('nav.discovery'),
-        child: DevicesPage(engine: engine, view: DevicesView.discovery),
-        maxWidth: 860,
-      ),
-      2 => _standalonePane(
-        p,
-        title: L10n.t('nav.contacts'),
-        child: ContactsPage(engine: engine),
-        maxWidth: 860,
-      ),
-      3 => _standalonePane(
-        p,
-        title: L10n.t('nav.settings'),
-        child: const ProfilePage(),
-        maxWidth: 760,
-      ),
-      _ => Row(
-        children: [
-          SizedBox(width: 328, child: _conversationPane(p)),
-          Expanded(child: _rightPane(p)),
-        ],
-      ),
-    };
+    // IndexedStack 保活各 Tab:切走再回来,列表滚动/设置页状态/
+    // 嵌入 ChatPage 的草稿与滚动都不丢(旧版 switch 直接销毁)。
+    // 代价:非当前 Tab 的 ChatPage 仍挂载、仍 markRead——壳内视为
+    // "会话保持打开",与保草稿二选一;壳整体不可见时则卸载(见 visible)。
+    _visitedTabs.add(_tab); // 幂等,build 中记录即可,无需 setState
+    Widget pane(int index, Widget Function() build) =>
+        _visitedTabs.contains(index) ? build() : const SizedBox.shrink();
+    return IndexedStack(
+      index: _tab,
+      children: [
+        Row(
+          children: [
+            SizedBox(width: 328, child: _conversationPane(p)),
+            Expanded(child: _rightPane(p)),
+          ],
+        ),
+        pane(
+          1,
+          () => _standalonePane(
+            p,
+            title: L10n.t('nav.discovery'),
+            child: DevicesPage(engine: engine, view: DevicesView.discovery),
+            maxWidth: 860,
+          ),
+        ),
+        pane(
+          2,
+          () => _standalonePane(
+            p,
+            title: L10n.t('nav.contacts'),
+            child: ContactsPage(engine: engine),
+            maxWidth: 860,
+          ),
+        ),
+        pane(
+          3,
+          () => _standalonePane(
+            p,
+            title: L10n.t('nav.settings'),
+            child: const ProfilePage(),
+            maxWidth: 760,
+          ),
+        ),
+      ],
+    );
   }
 
   /// 发现/联系人/设置页:独占剩余宽度,玻璃壳内限宽居中。
@@ -818,8 +867,9 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     );
     if (ok != true) return;
     await engine.unpair(peerId);
+    if (!mounted) return;
     // PeerRemoved 会关闭右栏；这里只兜底刷新会话列表。
-    if (_activeKey == peerId && mounted) {
+    if (_activeKey == peerId) {
       setState(() => _activeKey = null);
     }
   }
@@ -848,12 +898,17 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     } else {
       await engine.deleteMessages(e.key, const [], clearAll: true);
     }
-    if (_activeKey == e.key) setState(() => _activeKey = null);
+    if (mounted && _activeKey == e.key) setState(() => _activeKey = null);
   }
 
   // ------------------------------------------------------------ 右栏
 
   Widget _rightPane(GlassPalette p) {
+    if (!widget.visible) {
+      // 窄屏:真正卸载嵌入 ChatPage(不 markRead/不占 activeChatKey),
+      // _activeKey 保留,恢复宽屏时按它重建。见 visible 字段注释。
+      return const SizedBox.shrink();
+    }
     if (_activeKey == null) {
       // 空态直接坐在页面渐变上:整块白玻璃会让宽屏看起来发灰。
       return const Padding(
@@ -867,7 +922,8 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     }
     final key = _activeKey!;
     final g = engine.groupById(key);
-    if (g != null && engine.peers.isNotEmpty) {
+    if (g != null) {
+      // peers 为空(群成员全解绑)也打开:peerForGroupChat 给占位 Peer。
       // key:桌面三栏切换会话时同类型 widget 会复用旧 State
       // (标题 B、消息列表却是 A 的内容)——按会话 key 强制重建。
       return Padding(
@@ -876,7 +932,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           borderRadius: BorderRadius.circular(GlassRadius.card + 2),
           child: ChatPage(
             key: ValueKey('g:$key'),
-            peer: engine.peers.first,
+            peer: peerForGroupChat(engine, g),
             engine: engine,
             group: g,
             embedded: true,

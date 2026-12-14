@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'chat_page.dart';
+import 'globals.dart';
 import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
@@ -70,11 +71,19 @@ class _SearchPageState extends State<SearchPage> {
     final engine = widget.engine;
     if (m.convId.startsWith('g:')) {
       final group = engine.groupById(m.convId.substring(2));
-      if (group != null && engine.peers.isNotEmpty) {
-        Navigator.of(context).push(MaterialPageRoute(
-          builder: (_) => ChatPage(
-              peer: engine.peers.first, engine: engine, group: group),
-        ));
+      if (group != null) {
+        // peers 为空也打开(peerForGroupChat 占位);highlightMsgId 让
+        // ChatPage 定位并高亮命中的那条消息。
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => ChatPage(
+              peer: peerForGroupChat(engine, group),
+              engine: engine,
+              group: group,
+              highlightMsgId: m.msgId,
+            ),
+          ),
+        );
       } else {
         showToast('该群已解散,无法打开', type: ToastType.info);
       }
@@ -86,9 +95,12 @@ class _SearchPageState extends State<SearchPage> {
         : parts.first;
     final peer = engine.peerById(other);
     if (peer != null) {
-      Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ChatPage(peer: peer, engine: engine),
-      ));
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) =>
+              ChatPage(peer: peer, engine: engine, highlightMsgId: m.msgId),
+        ),
+      );
     } else {
       showToast('对方已解除配对,无法打开', type: ToastType.info);
     }

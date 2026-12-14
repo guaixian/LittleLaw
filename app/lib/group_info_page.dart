@@ -48,27 +48,11 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
   Future<void> _rename() async {
     final group = engine.groupById(widget.groupId);
     if (group == null) return;
-    final ctrl = TextEditingController(text: group.name);
     final name = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(L10n.t('group.rename')),
-        content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            maxLength: 24,
-            textInputAction: TextInputAction.done),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('确定')),
-        ],
-      ),
+      builder: (_) => _RenameGroupDialog(initialName: group.name),
     );
-    ctrl.dispose(); // 对话框控制器释放(旧版泄漏)
+    if (!mounted) return;
     if (name != null && name.isNotEmpty) {
       engine.renameGroup(widget.groupId, name);
       setState(() {});
@@ -124,6 +108,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
         ),
       ),
     );
+    if (!mounted) return;
     if (ok == true && selected.isNotEmpty) {
       engine.addGroupMembers(widget.groupId, selected.toList());
       showToast('已添加 ${selected.length} 名成员', type: ToastType.success);
@@ -146,7 +131,9 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
         ],
       ),
     );
-    if (ok == true) onOk();
+    // onOk 里有 Navigator.pop(context) 等依赖本页的操作,
+    // 页面已销毁时不再执行。
+    if (ok == true && mounted) onOk();
   }
 
   @override
@@ -181,7 +168,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
                 GestureDetector(
                   onTap: () async {
                     final original = await Avatars.pickAndCropped(context);
-                    if (original == null) return;
+                    if (original == null || !mounted) return;
                     final syncBytes = await Avatars.encodeCapped(original);
                     Avatars.invalidate();
                     await engine.setGroupAvatar(widget.groupId, original,
@@ -332,6 +319,51 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
               }),
             ),
       minHeight: 60,
+    );
+  }
+}
+
+/// 改群名对话框。控制器由自身 State 持有并在 dispose 释放:
+/// showDialog 的 Future 在 pop 时即完成、退场动画尚未结束,
+/// 在 await 后立刻 dispose 控制器会撞上仍挂载的 TextField
+/// (debug 下 removeListener 断言)。
+class _RenameGroupDialog extends StatefulWidget {
+  const _RenameGroupDialog({required this.initialName});
+  final String initialName;
+
+  @override
+  State<_RenameGroupDialog> createState() => _RenameGroupDialogState();
+}
+
+class _RenameGroupDialogState extends State<_RenameGroupDialog> {
+  late final _ctrl = TextEditingController(text: widget.initialName);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.pop(context, _ctrl.text.trim());
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: Text(L10n.t('group.rename')),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        maxLength: 24,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消')),
+        FilledButton(onPressed: _submit, child: const Text('确定')),
+      ],
     );
   }
 }

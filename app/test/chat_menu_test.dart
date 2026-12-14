@@ -13,7 +13,7 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('桌面紧凑纯图标浮层跟随光标且复制不改变消息', (tester) async {
+  testWidgets('桌面紧凑浮层含表情回应行且复制不改变消息', (tester) async {
     await _withChat(tester, (fixture) async {
       final before = fixture.storedMessages;
       final anchor = await _openMessageMenu(tester);
@@ -24,9 +24,10 @@ void main() {
       expect(find.text('常用操作'), findsNothing);
       expect(find.text('转发与分享'), findsNothing);
       expect(find.text('管理'), findsNothing);
+      // 菜单内可见文字只有表情回应行，动作仍是纯图标。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNothing,
+        findsNWidgets(6),
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
@@ -44,9 +45,10 @@ void main() {
         find.descendant(of: menu, matching: find.byTooltip('复制')),
         findsOneWidget,
       );
-      // 表情回应已下线：菜单里不再有 emoji 行，也不再占高度。
-      expect(find.text('👍'), findsNothing);
-      expect(find.byKey(const ValueKey('message-reaction-👍')), findsNothing);
+      // 表情回应行恢复：六个 emoji 入口齐全。
+      for (final emoji in const ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
+        expect(find.byKey(ValueKey('message-reaction-$emoji')), findsOneWidget);
+      }
       expect(find.byKey(const ValueKey('message-action-copy')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('message-action-forward')),
@@ -74,7 +76,8 @@ void main() {
       expect(menuRect.right, lessThanOrEqualTo(1000 - 12));
       expect(menuRect.bottom, lessThanOrEqualTo(800 - 12));
       expect(menuRect.width, lessThanOrEqualTo(270));
-      expect(menuRect.height, lessThanOrEqualTo(60));
+      // 表情行 + 分隔线 + 动作排。
+      expect(menuRect.height, lessThanOrEqualTo(110));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
         const Size(34, 34),
@@ -91,10 +94,37 @@ void main() {
       );
       expect(find.text('menu-target'), findsOneWidget);
       expect(find.text('must-stay'), findsOneWidget);
+
+      // 点 👍 回应：菜单关闭、回应落库、气泡出现聚合角标。
+      await _openMessageMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('message-reaction-👍')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('message-menu')), findsNothing);
+      var target = fixture.storedMessages.firstWhere(
+        (message) => message.text == 'menu-target',
+      );
+      expect(target.reactions.values, contains('👍'));
+      expect(
+        find.byKey(ValueKey('message-reactions-${target.msgId}')),
+        findsOneWidget,
+      );
+
+      // 再点同一 emoji 取消回应，角标消失。
+      await _openMessageMenu(tester);
+      await tester.tap(find.byKey(const ValueKey('message-reaction-👍')));
+      await tester.pumpAndSettle();
+      target = fixture.storedMessages.firstWhere(
+        (message) => message.text == 'menu-target',
+      );
+      expect(target.reactions, isEmpty);
+      expect(
+        find.byKey(ValueKey('message-reactions-${target.msgId}')),
+        findsNothing,
+      );
     });
   });
 
-  testWidgets('桌面右键浮层只有图标动作，没有表情回应行', (tester) async {
+  testWidgets('桌面右键浮层含表情回应行，点击空白不改写回应', (tester) async {
     await _withChat(tester, (fixture) async {
       await tester.tapAt(
         _messageMenuAnchor(tester),
@@ -103,10 +133,11 @@ void main() {
       await tester.pumpAndSettle();
       final menu = find.byKey(const ValueKey('message-menu'));
       expect(menu, findsOneWidget);
-      expect(find.text('👍'), findsNothing);
+      expect(find.byKey(const ValueKey('message-reaction-👍')), findsOneWidget);
+      // 菜单内可见文字只有六个回应 emoji。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNothing,
+        findsNWidgets(6),
       );
 
       // 点击空白关闭浮层，消息与回应都不应被改写。
@@ -154,7 +185,7 @@ void main() {
     });
   });
 
-  testWidgets('移动端紧凑纯图标菜单复制及删除保持正确消息语义', (tester) async {
+  testWidgets('移动端紧凑菜单复制及删除保持正确消息语义', (tester) async {
     await _withChat(tester, platform: TargetPlatform.android, (fixture) async {
       final anchor = await _openMessageMenu(tester);
 
@@ -168,17 +199,18 @@ void main() {
       expect(menuRect.bottom, lessThan(844 - 12));
       expect(find.text('消息操作'), findsNothing);
       expect(find.text('常用操作'), findsNothing);
+      // 菜单内可见文字只有六个回应 emoji，动作仍是纯图标。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNothing,
+        findsNWidgets(6),
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
         findsNWidgets(5),
       );
       _expectNoVisibleActionLabels(menu, const ['复制', '转发', '分享', '多选', '删除']);
-      expect(find.text('👍'), findsNothing);
-      expect(tester.getRect(menu).height, lessThanOrEqualTo(60));
+      expect(find.byKey(const ValueKey('message-reaction-👍')), findsOneWidget);
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(125));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
         const Size(42, 42),
@@ -293,6 +325,18 @@ void main() {
       expect(fixture.storedMessages, hasLength(2));
     });
   });
+
+  testWidgets('搜索定位打开时目标消息可见且高亮后自动熄灭', (tester) async {
+    await _withChat(tester, highlightMsgId: 'chat-menu-1', (fixture) async {
+      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.text('must-stay'), findsOneWidget);
+      // 高亮 3 秒后熄灭，消息仍在列表中。
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('menu-target'), findsOneWidget);
+      expect(fixture.storedMessages, hasLength(2));
+    });
+  });
 }
 
 void _expectNoVisibleActionLabels(Finder menu, List<String> labels) {
@@ -319,11 +363,16 @@ Future<void> _withChat(
   Future<void> Function(_ChatFixture fixture) body, {
   TargetPlatform platform = TargetPlatform.windows,
   bool asGroup = false,
+  String? highlightMsgId,
 }) async {
   final fixture = _ChatFixture();
   await fixture.create(tester, asGroup: asGroup);
   try {
-    await fixture.pumpChat(tester, platform: platform);
+    await fixture.pumpChat(
+      tester,
+      platform: platform,
+      highlightMsgId: highlightMsgId,
+    );
     await body(fixture);
   } finally {
     await fixture.dispose(tester);
@@ -410,6 +459,7 @@ class _ChatFixture {
   Future<void> pumpChat(
     WidgetTester tester, {
     required TargetPlatform platform,
+    String? highlightMsgId,
   }) async {
     final mobile = platform == TargetPlatform.android;
     tester.view.physicalSize = mobile
@@ -423,7 +473,12 @@ class _ChatFixture {
     await tester.pumpWidget(
       MaterialApp(
         theme: theme,
-        home: ChatPage(peer: peer, engine: engine, group: group),
+        home: ChatPage(
+          peer: peer,
+          engine: engine,
+          group: group,
+          highlightMsgId: highlightMsgId,
+        ),
       ),
     );
     await tester.pump();

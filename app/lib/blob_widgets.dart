@@ -32,8 +32,9 @@ class BlobDisplay extends StatefulWidget {
 }
 
 class _BlobDisplayState extends State<BlobDisplay> {
-  late final List<String> _frames;
-  late final bool _fitsSingle;
+  // 非 final:blob 变化(二次生成邀请/应答)时 didUpdateWidget 重算。
+  late List<String> _frames;
+  late bool _fitsSingle;
   late bool _singleMode;
   int _index = 0;
   bool _autoPlay = true;
@@ -50,9 +51,25 @@ class _BlobDisplayState extends State<BlobDisplay> {
     _startAutoPlay();
   }
 
+  @override
+  void didUpdateWidget(BlobDisplay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.blob == widget.blob) return;
+    // 二次生成邀请/应答时 blob 已换新:分片必须与复制/单码同源重算,
+    // 否则分片码仍是旧载荷,对方扫到过期应答而复制出去的却是新的。
+    _frames = QrChunker.split(widget.blob);
+    _fitsSingle =
+        utf8.encode(widget.blob).length <= BlobDisplay.singleQrCapacity;
+    _singleMode = _fitsSingle;
+    _index = 0;
+    _autoPlay = true;
+    _startAutoPlay();
+  }
+
   void _startAutoPlay() {
-    if (_frames.length <= 1) return;
     _timer?.cancel();
+    _timer = null;
+    if (_frames.length <= 1) return;
     _timer = Timer.periodic(const Duration(milliseconds: 900), (_) {
       if (!_autoPlay || !mounted || _singleMode) return;
       setState(() => _index = (_index + 1) % _frames.length);
@@ -232,6 +249,45 @@ class _BlobDisplayState extends State<BlobDisplay> {
   }
 }
 
+/// 相机错误态(权限被拒/设备不支持/启动失败):MobileScanner 的
+/// errorBuilder 共用,避免黑屏无提示。quick_pair 扫码页亦用此组件。
+class ScannerErrorView extends StatelessWidget {
+  const ScannerErrorView({super.key, required this.error});
+  final MobileScannerException error;
+
+  @override
+  Widget build(BuildContext context) {
+    final (title, message) = switch (error.errorCode) {
+      MobileScannerErrorCode.permissionDenied => (
+          '相机权限未开启',
+          '请在系统设置中允许 LittleLaw 使用相机后重试;'
+              '也可以改用粘贴文本或导入文件完成配对。',
+        ),
+      MobileScannerErrorCode.unsupported => (
+          '此设备不支持相机扫码',
+          '请改用粘贴文本或导入文件完成配对。',
+        ),
+      _ => (
+          '相机启动失败',
+          '相机可能正被其他应用占用,请关闭后重试;'
+              '也可以改用粘贴文本或导入文件完成配对。',
+        ),
+    };
+    return EmptyState(
+      icon: Icons.videocam_off_outlined,
+      title: title,
+      message: message,
+      action: GlassButton(
+        label: '返回',
+        icon: Icons.arrow_back_rounded,
+        kind: GlassButtonKind.secondary,
+        height: 40,
+        onPressed: () => Navigator.of(context).maybePop(),
+      ),
+    );
+  }
+}
+
 /// 扫码页:支持单帧与分片序列自动重组。
 class BlobScanPage extends StatefulWidget {
   const BlobScanPage({super.key});
@@ -256,6 +312,7 @@ class _BlobScanPageState extends State<BlobScanPage> {
             child: ClipRRect(
               borderRadius: BorderRadius.circular(GlassRadius.card),
               child: MobileScanner(
+                errorBuilder: (ctx, error) => ScannerErrorView(error: error),
                 onDetect: (capture) {
                   if (_done) return;
                   for (final code in capture.barcodes) {

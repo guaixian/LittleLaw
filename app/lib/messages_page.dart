@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'avatar.dart';
 import 'chat_page.dart';
+import 'globals.dart';
 import 'i18n.dart';
 import 'search_page.dart';
 import 'theme/glass_tokens.dart';
@@ -195,11 +196,11 @@ class _ConversationTile extends StatelessWidget {
           ),
           onTap: () {
             if (isGroup) {
-              if (engine.peers.isEmpty) return;
+              // peers 为空也打开群聊(peerForGroupChat 占位),不静默无反应。
               Navigator.of(context).push(
                 MaterialPageRoute(
                   builder: (_) => ChatPage(
-                    peer: engine.peers.first,
+                    peer: peerForGroupChat(engine, group),
                     engine: engine,
                     group: group,
                   ),

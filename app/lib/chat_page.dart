@@ -34,9 +34,14 @@ class ChatPage extends StatefulWidget {
     this.group,
     this.embedded = false,
     this.onClose,
+    this.highlightMsgId,
   });
   final Peer peer;
   final LittleLawEngine engine;
+
+  /// 搜索定位:打开时加载足够多历史直到包含该消息,滚动到其附近并
+  /// 短暂高亮。为空 = 普通打开(滚到底部)。
+  final String? highlightMsgId;
 
   /// 非空 = 群聊模式。
   final Group? group;
@@ -62,6 +67,10 @@ class _ChatPageState extends State<ChatPage> {
   bool _attachOpen = false; // 附件面板展开态(输入栏上方内联撑开)
   bool _dragOver = false; // 桌面拖拽文件悬停高亮
   bool _recording = false; // 语音录制中
+  bool _recordStarting = false; // 录音启动中(权限/建文件/start 未完成)
+  bool _disposed = false; // dispose 已开始:async 回调不得再 setState/启录音
+  Object? _chatToken;
+  bool _sendingText = false; // 文本发送中(防连点重复发送)
   int _recordMs = 0; // 录制时长(毫秒)
   Timer? _recordTicker;
   final AudioRecorder _recorder = AudioRecorder();
@@ -86,6 +95,19 @@ class _ChatPageState extends State<ChatPage> {
   /// 滚顶加载历史的单页条数。
   static const _pageLimit = 200;
 
+  /// 搜索定位时扩窗加载的上限(超过则放弃定位,避免全表拉取)。
+  static const _highlightMaxLimit = 5000;
+
+  /// 当前已加载窗口大小:所有重载都用它,事件重载不再把已翻到的
+  /// 旧页截断回最新一页。滚顶加载更多时随 prepend 条数增大。
+  int _loadedLimit = _pageLimit;
+
+  /// 搜索定位目标(保留用于 GlobalKey 锚定)与高亮是否仍在展示。
+  String? _highlightTargetId;
+  bool _highlightActive = false;
+  Timer? _highlightTimer;
+  final _highlightKey = GlobalKey();
+
   bool get _selecting => _selection.isNotEmpty;
 
   /// 会话标识:群 ID 或对方设备 ID(事件流的 key)。
@@ -96,15 +118,114 @@ class _ChatPageState extends State<ChatPage> {
   /// 对端已解绑(墓碑会话):隐藏输入栏,提供"删除会话"入口。
   bool get _peerGone =>
       !_isGroup && widget.engine.peerById(widget.peer.deviceId) == null;
+
+  /// 按指定 limit 加载最新窗口(群/1:1 统一入口)。
+  List<Message> _loadWindow(int limit) => _isGroup
+      ? widget.engine.loadGroupMessages(_convKey, limit: limit)
+      : widget.engine.loadMessages(_convKey, limit: limit);
+
+  /// 事件重载:用已加载窗口大小重载;新消息使窗口滑动、最旧条被挤出
+  /// 时扩大 limit 保住锚点,已翻到的旧页不丢、阅读位置不跳。锚点
+  /// 本身已被删除时不扩窗(避免为找不存在的消息全表扫描)。
+  List<Message> _reloadWindow() {
+    var limit = _loadedLimit;
+    if (limit < _messages.length) limit = _messages.length;
+    if (limit < _pageLimit) limit = _pageLimit;
+    var msgs = _loadWindow(limit);
+    final anchorId = _messages.isEmpty ? null : _messages.first.msgId;
+    while (anchorId != null &&
+        msgs.length >= limit &&
+        !msgs.any((m) => m.msgId == anchorId) &&
+        widget.engine.store.getMessage(anchorId) != null) {
+      limit += _pageLimit;
+      msgs = _loadWindow(limit);
+    }
+    _loadedLimit = limit;
+    return msgs;
+  }
+
+  /// 搜索定位:循环扩窗(200→400→…→5000)直到窗口包含目标消息。
+  /// store 无按 msgId 的位置 API,先用 getMessage 确认目标存在且
+  /// 属于本会话,再扩窗;找不到返回 null 且不改变当前窗口。
+  List<Message>? _loadWindowIncluding(String msgId) {
+    final stored = widget.engine.store.getMessage(msgId);
+    if (stored == null) return null;
+    final expectedConv = _isGroup
+        ? Group.convIdOf(_convKey)
+        : widget.engine.convIdOf(_convKey);
+    if (stored.convId != expectedConv) return null;
+    var limit = _pageLimit;
+    var msgs = _loadWindow(limit);
+    while (!msgs.any((m) => m.msgId == msgId) &&
+        msgs.length >= limit &&
+        limit < _highlightMaxLimit) {
+      limit = limit * 2 > _highlightMaxLimit ? _highlightMaxLimit : limit * 2;
+      msgs = _loadWindow(limit);
+    }
+    if (!msgs.any((m) => m.msgId == msgId)) return null;
+    _loadedLimit = limit;
+    return msgs;
+  }
+
+  /// 滚动到高亮消息附近:懒加载列表里目标可能尚未 build,先按
+  /// 索引比例估算跳转,待其 build 后用 ensureVisible 精确对齐。
+  void _scrollToHighlight({int attempt = 0}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposed || !_scroll.hasClients) return;
+      final targetContext = _highlightKey.currentContext;
+      if (targetContext != null) {
+        unawaited(
+          Scrollable.ensureVisible(
+            targetContext,
+            alignment: 0.4,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOut,
+          ),
+        );
+        return;
+      }
+      final targetId = _highlightTargetId;
+      if (targetId == null || attempt >= 3) return;
+      final index = _messages.indexWhere((m) => m.msgId == targetId);
+      if (index < 0) return;
+      final position = _scroll.position;
+      final fraction = _messages.length <= 1
+          ? 0.0
+          : index / (_messages.length - 1);
+      _scroll.jumpTo(
+        (position.maxScrollExtent * fraction).clamp(
+          0.0,
+          position.maxScrollExtent,
+        ),
+      );
+      _scrollToHighlight(attempt: attempt + 1);
+    });
+  }
+
+  /// 高亮展示一段时间后自动熄灭(目标锚点保留,避免 item 身份变化)。
+  void _scheduleHighlightClear() {
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && !_disposed) {
+        setState(() => _highlightActive = false);
+      }
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     final engine = widget.engine;
-    _messages = _isGroup
-        ? engine.loadGroupMessages(_convKey)
-        : engine.loadMessages(_convKey);
+    _highlightTargetId = widget.highlightMsgId;
+    final highlighted = widget.highlightMsgId == null
+        ? null
+        : _loadWindowIncluding(widget.highlightMsgId!);
+    _highlightActive = highlighted != null;
+    _messages = highlighted ?? _loadWindow(_pageLimit);
+    if (highlighted == null) _loadedLimit = _pageLimit;
     _online = !_isGroup && engine.isOnline(_convKey);
-    activeChatKey = _convKey; // 远程链路建立事件的导航去重依据
+    _chatToken = registerActiveChat(
+        _isGroup ? groupChatKey(_convKey) : peerChatKey(_convKey));
     engine.markRead(_convKey); // 打开即已读
 
     _subscriptions.add(
@@ -120,6 +241,7 @@ class _ChatPageState extends State<ChatPage> {
         } else if (e is MessagesDeleted && e.peerId == _convKey) {
           if (e.clearAll) {
             _selection.clear();
+            _loadedLimit = _pageLimit; // 历史已清空,窗口回到单页
           } else {
             // 多选时对端删除:选中集同步移除,避免把不存在的 id 传给引擎。
             _selection.removeAll(e.msgIds);
@@ -163,11 +285,8 @@ class _ChatPageState extends State<ChatPage> {
           }
         }
         if (changed && mounted) {
-          setState(
-            () => _messages = _isGroup
-                ? widget.engine.loadGroupMessages(_convKey)
-                : widget.engine.loadMessages(_convKey),
-          );
+          // 用已加载窗口重载:新消息/回应/回执不截断已翻到的旧页。
+          setState(() => _messages = _reloadWindow());
           _scrollToBottom();
         }
       }),
@@ -178,6 +297,7 @@ class _ChatPageState extends State<ChatPage> {
     // 消息(刷新 fileState),并移除已完成条目。
     _subscriptions.add(
       widget.engine.transferProgress.listen((p) {
+        if (!mounted || _disposed) return;
         if (p.peerId != _convKey && !_messages.any((m) => m.msgId == p.msgId)) {
           return;
         }
@@ -185,9 +305,7 @@ class _ChatPageState extends State<ChatPage> {
         setState(() {
           _transfers[p.msgId] = p;
           if (terminal) {
-            _messages = _isGroup
-                ? widget.engine.loadGroupMessages(_convKey)
-                : widget.engine.loadMessages(_convKey);
+            _messages = _reloadWindow();
             _transfers.remove(p.msgId);
           }
         });
@@ -197,7 +315,49 @@ class _ChatPageState extends State<ChatPage> {
     // 滚顶分页:接近顶部时加载更早的历史。
     _scroll.addListener(_maybeLoadMore);
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _forceScrollToBottom());
+    if (_highlightActive) {
+      // 搜索定位:滚到目标消息附近并短暂高亮,不滚到底部。
+      _scrollToHighlight();
+      _scheduleHighlightClear();
+    } else {
+      if (widget.highlightMsgId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_disposed) {
+            showToast('未定位到该消息,可能已被删除', type: ToastType.info);
+          }
+        });
+      }
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _forceScrollToBottom(),
+      );
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ChatPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 同一 State 被复用时收到新的搜索定位目标:扩窗加载并滚动高亮。
+    final target = widget.highlightMsgId;
+    if (target == null || target == oldWidget.highlightMsgId) return;
+    _highlightTargetId = target;
+    // didUpdateWidget 后紧跟 build,直接赋值即可,不调用 setState。
+    if (_messages.any((m) => m.msgId == target)) {
+      _highlightActive = true;
+    } else {
+      final highlighted = _loadWindowIncluding(target);
+      if (highlighted == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !_disposed) {
+            showToast('未定位到该消息,可能已被删除', type: ToastType.info);
+          }
+        });
+        return;
+      }
+      _messages = highlighted;
+      _highlightActive = true;
+    }
+    _scrollToHighlight();
+    _scheduleHighlightClear();
   }
 
   /// 任一端解绑后立即退出当前聊天。若聊天上方还有通话/图片查看等
@@ -209,7 +369,7 @@ class _ChatPageState extends State<ChatPage> {
     _selection.clear();
     _transfers.clear();
     _plainFutures.clear();
-    if (activeChatKey == _convKey) activeChatKey = null;
+    if (_chatToken != null) unregisterActiveChat(_chatToken!);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (widget.embedded) {
@@ -263,10 +423,10 @@ class _ChatPageState extends State<ChatPage> {
                 limit: _pageLimit,
                 beforeMessage: firstMessage,
               );
-        if (!mounted || older.isEmpty) return;
+        if (!mounted || _disposed || older.isEmpty) return;
         // 读取期间列表被事件重载过(新消息到达等):放弃本次拼接,
         // 否则会把重载后已包含的旧页重复插入,出现消息重复/错位。
-        if (_messages.first.msgId != firstMsgId) {
+        if (_messages.isEmpty || _messages.first.msgId != firstMsgId) {
           return;
         }
         // 记录加载前的滚动几何,加载后补偿高度差,阅读位置不跳。
@@ -274,6 +434,8 @@ class _ChatPageState extends State<ChatPage> {
             ? _scroll.position.maxScrollExtent
             : 0.0;
         final oldPixels = _scroll.hasClients ? _scroll.position.pixels : 0.0;
+        // 窗口随 prepend 增大:之后所有事件重载都保留这一页。
+        _loadedLimit += older.length;
         setState(() => _messages = [...older, ..._messages]);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!_scroll.hasClients) return;
@@ -293,15 +455,23 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
+    _disposed = true;
     widget.engine.markRead(_convKey);
-    if (activeChatKey == _convKey) activeChatKey = null;
+    if (_chatToken != null) unregisterActiveChat(_chatToken!);
     _recordTicker?.cancel();
     _onlineConfirmTimer?.cancel();
-    if (_recording) {
+    _highlightTimer?.cancel();
+    if (_recording || _recordStarting) {
+      // 录音中/启动中离开页面:停止录音器释放麦克风并删草稿。启动
+      // 尚未完成的由 _startRecord 的 mounted 检查再兜底 stop 一次。
       // Stop first, then remove the draft: deleting while AVAudioRecorder is
       // still closing can leave a recreated orphan behind on iOS.
       unawaited(_stopAndDisposeRecording(_voiceFiles, _recordTarget));
       _recordTarget = null;
+      _recording = false;
+    } else {
+      // 空闲也要释放录音器句柄(不删已发送语音的源文件)。
+      unawaited(_disposeRecorder());
     }
     for (final s in _subscriptions) {
       s.cancel();
@@ -319,6 +489,12 @@ class _ChatPageState extends State<ChatPage> {
       await _recorder.stop();
     } catch (_) {}
     if (target != null) files.discard(target);
+    try {
+      await _recorder.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _disposeRecorder() async {
     try {
       await _recorder.dispose();
     } catch (_) {}
@@ -370,18 +546,35 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _sendText() async {
-    final text = _input.text.trim();
+    if (_sendingText) return;
+    final draft = _input.text;
+    final text = draft.trim();
     if (text.isEmpty) return;
-    _input.clear();
-    _isGroup
-        ? await widget.engine.sendGroupText(_convKey, text)
-        : await widget.engine.sendText(_convKey, text);
-    _forceScrollToBottom();
+    _sendingText = true;
+    try {
+      _isGroup
+          ? await widget.engine.sendGroupText(_convKey, text)
+          : await widget.engine.sendText(_convKey, text);
+      if (!mounted || _disposed) return;
+      // 发送成功才清空;发送期间用户又输入了新内容则不误删。
+      if (_input.text == draft) _input.clear();
+      _forceScrollToBottom();
+    } catch (_) {
+      if (!mounted || _disposed) return;
+      // 发送失败不丢稿:输入框已被清空/改动时恢复原稿。
+      if (_input.text.trim().isEmpty) {
+        _input.text = draft;
+        _input.selection = TextSelection.collapsed(offset: draft.length);
+      }
+      showToast('发送失败,草稿已保留', type: ToastType.error);
+    } finally {
+      _sendingText = false;
+    }
   }
 
   Future<void> _pickAndSend(FileType type) async {
     final files = await FilePicker.pickFiles(type: type);
-    if (files.isEmpty) return;
+    if (!mounted || _disposed || files.isEmpty) return;
     final path = files.single.path;
     if (path == null) return;
     await _sendPath(path);
@@ -412,23 +605,41 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   Future<void> _startRecord() async {
+    if (_recording || _recordStarting) return;
+    _recordStarting = true;
     try {
       final granted = await _recorder.hasPermission();
-      if (!granted) return;
+      if (!mounted || _disposed) return;
+      if (!granted) {
+        showToast('缺少麦克风权限,无法录音', type: ToastType.error);
+        return;
+      }
       // iOS 的 engine.dataDir 是 Application Support。录音从第一字节起就
       // 写入持久目录，不能放系统临时目录或会被启动 TTL 清扫的 dataDir/tmp。
       final target = await _voiceFiles.createRecordingTarget();
+      if (!mounted || _disposed) {
+        _voiceFiles.discard(target);
+        return;
+      }
       _recordTarget = target;
       await _recorder.start(
         const RecordConfig(encoder: AudioEncoder.aacLc, numChannels: 1),
         path: target.draftPath,
       );
+      if (!mounted || _disposed) {
+        // 启动期间页面已离开:立即停录释放麦克风,不留草稿。
+        try {
+          await _recorder.stop();
+        } catch (_) {}
+        _discardRecordFile();
+        return;
+      }
       _recordWatch
         ..reset()
         ..start();
       _recordTicker?.cancel();
       _recordTicker = Timer.periodic(const Duration(milliseconds: 200), (_) {
-        if (mounted) {
+        if (mounted && !_disposed) {
           setState(() => _recordMs = _recordWatch.elapsedMilliseconds);
         }
       });
@@ -438,11 +649,11 @@ class _ChatPageState extends State<ChatPage> {
       });
     } catch (_) {
       _discardRecordFile();
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('无法启动录音(缺少麦克风权限)')));
+      if (mounted && !_disposed) {
+        showToast('无法启动录音(缺少麦克风权限)', type: ToastType.error);
       }
+    } finally {
+      _recordStarting = false;
     }
   }
 
@@ -450,7 +661,7 @@ class _ChatPageState extends State<ChatPage> {
     _recordTicker?.cancel();
     _recordWatch.stop();
     final ms = _recordWatch.elapsedMilliseconds;
-    setState(() => _recording = false);
+    if (mounted && !_disposed) setState(() => _recording = false);
     try {
       final reportedPath = await _recorder.stop();
       if (send && ms >= 600) {
@@ -501,6 +712,7 @@ class _ChatPageState extends State<ChatPage> {
     }
     // 纯文本:模拟原生粘贴(插入光标处)。
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || _disposed) return;
     final text = data?.text;
     if (text != null && text.isNotEmpty) {
       final sel = _input.selection;
@@ -573,11 +785,11 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
-    if (send == true) {
+    if (send == true && mounted && !_disposed) {
       for (final p in paths) {
         await _sendPath(p);
       }
-      _forceScrollToBottom();
+      if (mounted && !_disposed) _forceScrollToBottom();
     }
   }
 
@@ -772,17 +984,32 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _presentMessageMenu(Message m, Offset position) async {
     final actions = _messageActionsFor(m);
     final compact = _usesDesktopMenus(context);
-    final action = await showGlassPopover<_MessageActionId>(
-      context: context,
-      anchor: position,
-      builder: (menuContext) => _MessageMenu(
-        compact: compact,
-        actions: actions,
-        onAction: (selected) => Navigator.of(menuContext).pop(selected),
-      ),
-    );
-    if (action == null || !mounted) return;
-    await _performMessageAction(m, action);
+    final myReaction = m.reactions[widget.engine.identity.deviceId];
+    final result =
+        await showGlassPopover<({String? emoji, _MessageActionId? action})>(
+          context: context,
+          anchor: position,
+          builder: (menuContext) => _MessageMenu(
+            compact: compact,
+            actions: actions,
+            myReaction: myReaction,
+            onAction: (selected) =>
+                Navigator.of(menuContext).pop((emoji: null, action: selected)),
+            onReaction: (emoji) =>
+                Navigator.of(menuContext).pop((emoji: emoji, action: null)),
+          ),
+        );
+    if (result == null || !mounted || _disposed) return;
+    if (result.emoji != null) {
+      // 再点同一 emoji 取消回应(空串);ReactionsChanged 事件会重载
+      // 窗口刷新气泡角标。
+      final next = myReaction == result.emoji ? '' : result.emoji!;
+      widget.engine.setReaction(_convKey, m.msgId, next);
+      return;
+    }
+    if (result.action != null) {
+      await _performMessageAction(m, result.action!);
+    }
   }
 
   /// 动作列表是唯一事实来源：桌面和移动纯图标布局都消费它。
@@ -1295,6 +1522,7 @@ class _ChatPageState extends State<ChatPage> {
         if (plain != null) files.add(plain);
       }
     }
+    if (!mounted || _disposed) return;
     if (texts.isEmpty && files.isEmpty) {
       showToast('所选消息没有可转发的内容', type: ToastType.info);
       return;
@@ -1321,14 +1549,19 @@ class _ChatPageState extends State<ChatPage> {
         if (plain != null) files.add(plain);
       }
     }
+    if (!mounted || _disposed) return;
     if (files.isNotEmpty) {
       await ShareOut.shareFiles(files);
-      showToast('已复制 ${files.length} 个文件到剪贴板', type: ToastType.success);
+      if (mounted && !_disposed) {
+        showToast('已复制 ${files.length} 个文件到剪贴板', type: ToastType.success);
+      }
       return;
     }
     if (texts.isNotEmpty) {
       await ShareOut.shareText(texts.join('\n'));
-      showToast('已分享 ${texts.length} 条文本', type: ToastType.success);
+      if (mounted && !_disposed) {
+        showToast('已分享 ${texts.length} 条文本', type: ToastType.success);
+      }
       return;
     }
     showToast('所选消息没有可分享的内容', type: ToastType.info);
@@ -1363,27 +1596,33 @@ class _ChatPageState extends State<ChatPage> {
     // 本地系统消息(解绑墓碑等):居中提示条,无头像/菜单/长按。
     if (m.kind == Message.kindSystem) {
       final p = GlassPalette.of(ctx);
-      return Center(
-        child: Container(
-          margin: const EdgeInsets.symmetric(vertical: GlassSpace.sm),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: p.chipFill,
-            borderRadius: BorderRadius.circular(GlassRadius.pill),
-            border: Border.all(color: p.cardBorder, width: 0.8),
+      final highlighted = _highlightActive && m.msgId == _highlightTargetId;
+      Widget systemItem = Container(
+        margin: const EdgeInsets.symmetric(vertical: GlassSpace.sm),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        decoration: BoxDecoration(
+          color: highlighted ? p.accentTint : p.chipFill,
+          borderRadius: BorderRadius.circular(GlassRadius.pill),
+          border: Border.all(
+            color: highlighted ? p.accent : p.cardBorder,
+            width: highlighted ? 1.2 : 0.8,
           ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(ctx).width * 0.7,
-            ),
-            child: Text(
-              m.text,
-              textAlign: TextAlign.center,
-              style: GlassText.caption2(p),
-            ),
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(ctx).width * 0.7,
+          ),
+          child: Text(
+            m.text,
+            textAlign: TextAlign.center,
+            style: GlassText.caption2(p),
           ),
         ),
       );
+      if (m.msgId == _highlightTargetId) {
+        systemItem = KeyedSubtree(key: _highlightKey, child: systemItem);
+      }
+      return Center(key: ValueKey(m.msgId), child: systemItem);
     }
     final children = <Widget>[];
     final mine = engine.isFromMe(m.senderId);
@@ -1408,6 +1647,7 @@ class _ChatPageState extends State<ChatPage> {
           : null,
       progress: _transfers[m.msgId],
       selected: _selection.contains(m.msgId),
+      highlighted: _highlightActive && m.msgId == _highlightTargetId,
       selecting: _selecting,
       avatarIcon: _avatarIcon(mine, m.senderId),
       avatarImage: mine
@@ -1430,8 +1670,16 @@ class _ChatPageState extends State<ChatPage> {
         if (!_selecting) _showMessageMenu(m, pos);
       },
     );
-    children.add(bubble);
-    return Column(children: children);
+    // 搜索定位锚点:GlobalKey 只挂在目标 item 内层,根 widget 仍用
+    // ValueKey(msgId) 保身份,高亮熄灭后语音播放状态不重置。
+    children.add(
+      m.msgId == _highlightTargetId
+          ? KeyedSubtree(key: _highlightKey, child: bubble)
+          : bubble,
+    );
+    // item 根 key 按 msgId:分页 prepend/删消息时 State 跟随消息,
+    // 语音播放进度等不串到相邻消息。
+    return Column(key: ValueKey(m.msgId), children: children);
   }
 
   IconData _avatarIcon(bool mine, String senderId) {
@@ -1724,35 +1972,116 @@ class _MenuAction<T> {
   final bool destructive;
 }
 
-/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态），只保留一排
-/// 紧凑图标动作；不再有表情回应行，高度更矮、不挡消息。
+/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态）。上排为
+/// 表情回应（再点同一 emoji 取消），下排为紧凑图标动作。
 class _MessageMenu extends StatelessWidget {
   const _MessageMenu({
     required this.actions,
     required this.onAction,
+    required this.onReaction,
+    this.myReaction,
     this.compact = false,
   });
 
   final List<_MenuAction<_MessageActionId>> actions;
   final ValueChanged<_MessageActionId> onAction;
+  final ValueChanged<String> onReaction;
+
+  /// 我当前对该消息的回应（高亮对应 emoji），无则为 null。
+  final String? myReaction;
   final bool compact;
+
+  static const _emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
   @override
   Widget build(BuildContext context) {
-    // 单排图标菜单按动作数量收紧宽度，避免浮层比内容宽出一截。
+    final p = GlassPalette.of(context);
+    // 菜单宽度取动作排与表情排的较宽者，避免浮层比内容宽出一截。
     final tile = compact ? 34.0 : 42.0;
+    final emojiTile = compact ? 36.0 : 44.0;
     final count = actions.length;
-    final contentWidth = tile * count + 2.0 * (count - 1) + 11 + 20;
+    final actionWidth = tile * count + 2.0 * (count - 1) + 11 + 20;
+    final reactionWidth =
+        emojiTile * _emojis.length + 2.0 * (_emojis.length - 1);
+    final contentWidth = actionWidth > reactionWidth
+        ? actionWidth
+        : reactionWidth;
     return GlassContainer(
       key: const ValueKey('message-menu'),
       width: contentWidth + 16,
       radius: 20,
       blur: true,
       padding: const EdgeInsets.all(8),
-      child: _MessageActionIcons(
-        actions: actions,
-        onSelected: onAction,
-        compact: compact,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (final emoji in _emojis)
+                _ReactionTile(
+                  key: ValueKey('message-reaction-$emoji'),
+                  emoji: emoji,
+                  selected: emoji == myReaction,
+                  size: emojiTile,
+                  onTap: () => onReaction(emoji),
+                ),
+            ],
+          ),
+          Container(
+            height: 1,
+            margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
+            color: p.cardBorder,
+          ),
+          _MessageActionIcons(
+            actions: actions,
+            onSelected: onAction,
+            compact: compact,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 表情回应按钮:选中态（我已回应该 emoji）显示强调底色与描边。
+class _ReactionTile extends StatelessWidget {
+  const _ReactionTile({
+    super.key,
+    required this.emoji,
+    required this.selected,
+    required this.size,
+    required this.onTap,
+  });
+
+  final String emoji;
+  final bool selected;
+  final double size;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '回应 $emoji',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(size / 2),
+        onTap: onTap,
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: selected ? p.accentTint : Colors.transparent,
+            shape: BoxShape.circle,
+            border: selected
+                ? Border.all(color: p.accent.withValues(alpha: 0.55))
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: Text(emoji, style: TextStyle(fontSize: size * 0.52)),
+        ),
       ),
     );
   }
@@ -1966,6 +2295,7 @@ class _MessageBubble extends StatelessWidget {
     required this.mine,
     required this.progress,
     required this.selected,
+    this.highlighted = false,
     required this.selecting,
     required this.onTap,
     required this.onLongPress,
@@ -1987,6 +2317,9 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback? onResend; // 发送失败重发(仅自己消息)
   final TransferProgress? progress;
   final bool selected;
+
+  /// 搜索定位短暂高亮。
+  final bool highlighted;
   final bool selecting;
   final VoidCallback onTap;
   final void Function(Offset position) onLongPress;
@@ -2039,10 +2372,17 @@ class _MessageBubble extends StatelessWidget {
                 horizontal: 2,
               ),
               decoration: BoxDecoration(
-                color: selected ? p.accentTint : Colors.transparent,
+                color: selected || highlighted
+                    ? p.accentTint
+                    : Colors.transparent,
                 borderRadius: BorderRadius.circular(18),
+                border: highlighted
+                    ? Border.all(color: p.accent.withValues(alpha: 0.55))
+                    : null,
               ),
-              padding: selected ? const EdgeInsets.all(4) : EdgeInsets.zero,
+              padding: selected || highlighted
+                  ? const EdgeInsets.all(4)
+                  : EdgeInsets.zero,
               child: Column(
                 crossAxisAlignment: mine
                     ? CrossAxisAlignment.end
@@ -2060,6 +2400,11 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   _content(context, p),
+                  if (message.reactions.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: _reactionBadge(p),
+                    ),
                 ],
               ),
             ),
@@ -2075,6 +2420,46 @@ class _MessageBubble extends StatelessWidget {
               child: avatarImage == null
                   ? Icon(avatarIcon, size: 16, color: p.accent)
                   : null,
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 表情回应聚合角标:按 emoji 计数,我回应的那枚描边强调。
+  Widget _reactionBadge(GlassPalette p) {
+    final counts = <String, int>{};
+    for (final emoji in message.reactions.values) {
+      if (emoji.isEmpty) continue;
+      counts[emoji] = (counts[emoji] ?? 0) + 1;
+    }
+    final entries = counts.entries.toList()
+      ..sort((a, b) {
+        final byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+    final myEmoji = message.reactions[engine?.identity.deviceId];
+    return Wrap(
+      key: ValueKey('message-reactions-${message.msgId}'),
+      spacing: 4,
+      runSpacing: 4,
+      children: [
+        for (final entry in entries)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: entry.key == myEmoji ? p.accentTint : p.chipFill,
+              borderRadius: BorderRadius.circular(GlassRadius.pill),
+              border: Border.all(
+                color: entry.key == myEmoji
+                    ? p.accent.withValues(alpha: 0.55)
+                    : p.cardBorder,
+                width: 0.8,
+              ),
+            ),
+            child: Text(
+              entry.value > 1 ? '${entry.key} ${entry.value}' : entry.key,
+              style: TextStyle(fontSize: 12, color: p.textPrimary),
             ),
           ),
       ],
@@ -2416,6 +2801,8 @@ class _MessageBubble extends StatelessWidget {
   /// 语音气泡:播放按钮 + 时长 + 播放进度。
   Widget _voiceBubble(BuildContext context, GlassPalette p) {
     return _VoiceBubble(
+      // 按 msgId 保身份:prepend/删除后播放状态跟随原消息不串位。
+      key: ValueKey(message.msgId),
       message: message,
       mine: mine,
       transferring:
@@ -2459,6 +2846,7 @@ class _MessageBubble extends StatelessWidget {
 
 class _VoiceBubble extends StatefulWidget {
   const _VoiceBubble({
+    super.key,
     required this.message,
     required this.mine,
     required this.transferring,
