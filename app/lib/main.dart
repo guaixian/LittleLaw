@@ -599,6 +599,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
+  bool _navShrunk = false;
   StreamSubscription? _rtcSub;
   StreamSubscription? _peerRemovedSub;
 
@@ -745,7 +746,25 @@ class _HomeShellState extends State<HomeShell> {
               Positioned.fill(
                 child: GlassShellScope(
                   metrics: metrics,
-                  child: IndexedStack(index: _index, children: _pages),
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (n) {
+                      // iOS 26 tab bar minimize:下滑收缩、上滑/回顶展开。
+                      if (n is ScrollUpdateNotification &&
+                          n.scrollDelta != null) {
+                        final d = n.scrollDelta!;
+                        if (d > 6 && n.metrics.pixels > 80 && !_navShrunk) {
+                          setState(() => _navShrunk = true);
+                        } else if (d < -6 && _navShrunk) {
+                          setState(() => _navShrunk = false);
+                        }
+                      }
+                      if (n.metrics.pixels <= 0 && _navShrunk) {
+                        setState(() => _navShrunk = false);
+                      }
+                      return false;
+                    },
+                    child: IndexedStack(index: _index, children: _pages),
+                  ),
                 ),
               ),
               if (wide)
@@ -764,10 +783,26 @@ class _HomeShellState extends State<HomeShell> {
                   left: GlassNavMetrics.barInset,
                   right: GlassNavMetrics.barInset,
                   bottom: barBottom,
-                  child: GlassNavBar(
-                    items: items,
-                    index: _index,
-                    onChanged: (i) => setState(() => _index = i),
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 380),
+                    switchInCurve: const Cubic(0.32, 1.2, 0.42, 1),
+                    switchOutCurve: Curves.easeOut,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween(begin: 0.92, end: 1.0).animate(anim),
+                        alignment: Alignment.bottomLeft,
+                        child: child,
+                      ),
+                    ),
+                    child: GlassNavBar(
+                      key: ValueKey(_navShrunk),
+                      items: items,
+                      index: _index,
+                      shrunk: _navShrunk,
+                      onExpand: () => setState(() => _navShrunk = false),
+                      onChanged: (i) => setState(() => _index = i),
+                    ),
                   ),
                 ),
             ],

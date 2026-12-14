@@ -1916,27 +1916,8 @@ class _ChatPageState extends State<ChatPage> {
         ),
       );
     }
-    return Container(
-      margin: const EdgeInsets.fromLTRB(
-        GlassSpace.md,
-        GlassSpace.xs,
-        GlassSpace.md,
-        GlassSpace.md,
-      ),
-      padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
-      decoration: BoxDecoration(
-        color: p.cardTop,
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: p.cardBorder, width: 0.8),
-        boxShadow: [
-          BoxShadow(
-            color: p.cardShadowSoft,
-            blurRadius: 20,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
+    // 移动端输入栏玻璃悬浮(iOS 功能层),桌面嵌入实色(QQ/微信桌面式)。
+    final inputColumn = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
@@ -1948,7 +1929,7 @@ class _ChatPageState extends State<ChatPage> {
                 icon: Icons.add_rounded,
                 size: 40,
                 iconSize: 24,
-                color: p.accent,
+                color: p.textSecondary,
                 onPressed: _showAttachSheet,
               ),
               Expanded(
@@ -2015,7 +1996,7 @@ class _ChatPageState extends State<ChatPage> {
                 icon: Icons.mic_none_rounded,
                 size: 40,
                 iconSize: 21,
-                color: p.accent,
+                color: p.textSecondary,
                 onPressed: _toggleRecord,
               ),
               const SizedBox(width: 2),
@@ -2033,17 +2014,7 @@ class _ChatPageState extends State<ChatPage> {
                     margin: const EdgeInsets.only(bottom: 1),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      gradient: _hasText ? p.accentGradient : null,
-                      color: _hasText ? null : p.fieldFill,
-                      boxShadow: _hasText
-                          ? [
-                              BoxShadow(
-                                color: p.accent.withValues(alpha: 0.30),
-                                blurRadius: 12,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : null,
+                      color: _hasText ? p.accent : p.fieldFill,
                     ),
                     child: Icon(
                       Icons.arrow_upward_rounded,
@@ -2066,7 +2037,35 @@ class _ChatPageState extends State<ChatPage> {
             secondChild: const SizedBox.shrink(),
           ),
         ],
+    );
+    if (widget.embedded) {
+      return Container(
+        margin: const EdgeInsets.fromLTRB(
+          GlassSpace.md,
+          GlassSpace.xs,
+          GlassSpace.md,
+          GlassSpace.md,
+        ),
+        padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
+        decoration: BoxDecoration(
+          color: p.cardTop,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: p.separator, width: 0.5),
+        ),
+        child: inputColumn,
+      );
+    }
+    return GlassContainer(
+      margin: const EdgeInsets.fromLTRB(
+        GlassSpace.md,
+        GlassSpace.xs,
+        GlassSpace.md,
+        GlassSpace.md,
       ),
+      padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
+      radius: 26,
+      blur: true,
+      child: inputColumn,
     );
   }
 

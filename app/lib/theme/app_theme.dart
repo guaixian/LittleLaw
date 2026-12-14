@@ -1,4 +1,3 @@
-import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -303,13 +302,62 @@ class GlassThemeFactory {
       ),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: <TargetPlatform, PageTransitionsBuilder>{
-          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.linux: CupertinoPageTransitionsBuilder(),
-          TargetPlatform.fuchsia: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.android: SpringPageTransitionsBuilder(),
+          TargetPlatform.iOS: SpringPageTransitionsBuilder(),
+          TargetPlatform.windows: SpringPageTransitionsBuilder(),
+          TargetPlatform.macOS: SpringPageTransitionsBuilder(),
+          TargetPlatform.linux: SpringPageTransitionsBuilder(),
+          TargetPlatform.fuchsia: SpringPageTransitionsBuilder(),
         },
+      ),
+    );
+  }
+}
+
+/// iOS 式弹簧转场:右滑入 + 旧页视差压暗,曲线带轻微过冲。
+class SpringPageTransitionsBuilder extends PageTransitionsBuilder {
+  const SpringPageTransitionsBuilder();
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: const Cubic(0.32, 0.94, 0.42, 1),
+      reverseCurve: const Cubic(0.42, 0, 0.68, 0.28),
+    );
+    final slide = Tween<Offset>(
+      begin: const Offset(1, 0),
+      end: Offset.zero,
+    ).animate(curved);
+    final parallax = Tween<Offset>(
+      begin: Offset.zero,
+      end: const Offset(-0.28, 0),
+    ).animate(CurvedAnimation(
+      parent: secondaryAnimation,
+      curve: const Cubic(0.32, 0.94, 0.42, 1),
+    ));
+    return SlideTransition(
+      position: parallax,
+      child: SlideTransition(
+        position: slide,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.18),
+                blurRadius: 24,
+                offset: const Offset(-6, 0),
+              ),
+            ],
+          ),
+          child: child,
+        ),
       ),
     );
   }
