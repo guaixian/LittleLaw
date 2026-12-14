@@ -290,7 +290,7 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       cardBorder: Colors.white.withValues(alpha: 0.18),
       cardShadowSoft: Colors.black.withValues(alpha: 0.45),
       cardShadowTight: Colors.black.withValues(alpha: 0.30),
-      blurVeil: const Color(0xFF141B38).withValues(alpha: 0.50),
+      blurVeil: const Color(0xFF141B38).withValues(alpha: 0.36),
       fieldFill: Colors.white.withValues(alpha: 0.09),
       chipFill: Colors.white.withValues(alpha: 0.08),
       good: const Color(0xFF30D158),

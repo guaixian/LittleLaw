@@ -743,7 +743,7 @@ class _StaggerInState extends State<_StaggerIn>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 420),
+    duration: const Duration(milliseconds: 560),
   );
   Timer? _delay;
   @override
@@ -768,16 +768,19 @@ class _StaggerInState extends State<_StaggerIn>
   Widget build(BuildContext context) {
     final anim = CurvedAnimation(
       parent: _c,
-      curve: const Cubic(0.22, 1, 0.36, 1),
+      curve: const Cubic(0.22, 1.25, 0.36, 1),
     );
     return FadeTransition(
-      opacity: anim,
+      opacity: CurvedAnimation(parent: _c, curve: Curves.easeOut),
       child: SlideTransition(
         position: Tween<Offset>(
-          begin: const Offset(0, 0.06),
+          begin: const Offset(0, 0.10),
           end: Offset.zero,
         ).animate(anim),
-        child: widget.child,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1).animate(anim),
+          child: widget.child,
+        ),
       ),
     );
   }
