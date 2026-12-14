@@ -71,11 +71,13 @@ func (h *Hub) unregister(c *Client) {
 }
 
 // 设置关注集合,并回送当前快照。
+// 非法格式的 ID 直接丢弃:否则攻击者可用海量垃圾 ID(单条可长达
+// 整帧)撑爆 watchers/watchedBy 内存,且 presence 会原样回显。
 func (h *Hub) subscribe(c *Client, ids []string) {
 	h.mu.Lock()
 	set := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if id != "" && id != c.deviceID {
+		if id != c.deviceID && deviceIDRe.MatchString(id) {
 			set[id] = true
 		}
 	}

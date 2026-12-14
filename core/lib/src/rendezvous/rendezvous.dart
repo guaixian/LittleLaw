@@ -27,10 +27,32 @@ class RendezvousMail {
     required this.id,
     required this.fromPeerId,
     required this.envelopeBytes,
-  });
+    void Function()? ack,
+  }) : _ack = ack;
+
   final int id;
   final String fromPeerId;
   final Uint8List envelopeBytes;
+
+  final void Function()? _ack;
+  bool _ackSent = false;
+
+  /// 确认已成功应用本信封后调用:通知服务器删除邮箱中的这一封。
+  ///
+  /// ack 后置(P0-11):解密成功投递时【不】立即 ack——应用层落库前
+  /// 进程崩溃/应用失败时,服务器仍保留该信封,下次拉取重投(靠应用层
+  /// 幂等去重),不再"已删未落库"永久丢失。
+  ///
+  /// 幂等:多次调用只真正发送一次。ack 经【当前】连接发送(服务器按
+  /// 本设备邮箱删信,不绑定投递时的连接代次);调用时无可用连接则
+  /// 静默放弃,等下次拉取重投后再 ack。未挂回调时为 null。
+  void Function()? get ack => _ack == null ? null : _ackOnce;
+
+  void _ackOnce() {
+    if (_ackSent) return;
+    _ackSent = true;
+    _ack?.call();
+  }
 }
 
 /// 对端上线事件(可携带公网直连端点)。
@@ -51,6 +73,7 @@ class RendezvousClient {
     required this.store,
     required this.url,
     this.endpoint,
+    this.handshakeTimeout = const Duration(seconds: 15),
   });
 
   /// 内置公共中转服务器(默认;可在设置中改为自建地址或 off 关闭)。
@@ -63,6 +86,11 @@ class RendezvousClient {
   /// 本机公网直连端点(UPnP 映射,注册时上报,可空)。
   String? endpoint;
 
+  /// 建连握手超时:连接后在此时间内没收到 hello_ok(服务器不发
+  /// challenge、认证被拒不回帧、半开连接等),主动断开走重连,
+  /// 不再无限挂在"已连未认证"状态。
+  final Duration handshakeTimeout;
+
   /// 回退令牌来源:信令来自未入账设备(远程配对的受邀方)时,
   /// 用进行中的邀请令牌尝试解密(典型场景:一扫即成的应答推回)。
   String? Function()? fallbackTokenProvider;
@@ -70,23 +98,37 @@ class RendezvousClient {
   WebSocketChannel? _channel;
   StreamSubscription? _sub;
   Timer? _reconnectTimer;
+  Timer? _handshakeTimer;
+
+  /// 连接代次(P0-10):每次建连递增;stop/_onClosed 时也递增以作废
+  /// 当前连接的全部回调。socket 订阅回调(onMessage/onError/onDone)、
+  /// 邮箱轮询看门狗、握手超时、重连定时器都捕获建连时的代次,
+  /// 过期代次的迟到事件一律忽略——旧连接的 onDone 不得置空新连接
+  /// 引用、不得触发 markDown、不得重复排重连。
+  int _generation = 0;
 
   /// 邮箱轮询:链路僵死时兜底(双路投递的接收端),15s 一次。
   Timer? _mailPollTimer;
 
-  void _startMailPolling() {
+  void _startMailPolling(int generation) {
     _mailPollTimer?.cancel();
-    _mailPollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+    late final Timer timer;
+    timer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (generation != _generation) {
+        timer.cancel(); // 过期代次看门狗:自取消,不碰新连接状态。
+        return;
+      }
       if (!_up) return;
       // 半开连接看门狗:TCP 已死但 FIN 到不了时,_send 仍"成功",
       // 信令/邮箱投递会静默蒸发。45s 没收到服务器任何帧即主动判死重连。
       final now = DateTime.now().millisecondsSinceEpoch;
       if (_lastFrameAt > 0 && now - _lastFrameAt > 45000) {
-        _onClosed();
+        _onClosed(generation);
         return;
       }
       fetchMailbox();
     });
+    _mailPollTimer = timer;
   }
 
   Duration _backoff = const Duration(seconds: 1);
@@ -185,18 +227,52 @@ class RendezvousClient {
   void start() {
     _stopping = false;
     _backoff = const Duration(seconds: 1); // 重启复位退避
+    // 重复 start:先拆旧连接(作废其代次、cancel 订阅、close sink、
+    // 取消待触发的重连/握手定时器),再建新连接,避免双连接并存、
+    // 旧连接迟到事件干扰新连接。
+    _generation++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _teardownConnection();
+    _markDown();
     unawaited(_connect());
   }
 
   Future<void> stop() async {
     _stopping = true;
+    _generation++; // 作废当前连接全部回调/定时器,迟到事件直接忽略。
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
-    await _sub?.cancel();
+    _handshakeTimer?.cancel();
+    _handshakeTimer = null;
+    final sub = _sub;
     _sub = null;
-    await _channel?.sink.close();
+    final channel = _channel;
     _channel = null;
     _markDown();
+    try {
+      await sub?.cancel();
+    } catch (_) {}
+    try {
+      await channel?.sink.close();
+    } catch (_) {}
+  }
+
+  /// 拆掉当前连接引用:cancel 订阅 + close sink(不等待,错误吞掉)。
+  /// 调用方须先作废代次或紧接着建新连接,保证迟到回调被代次守卫挡下。
+  void _teardownConnection() {
+    _handshakeTimer?.cancel();
+    _handshakeTimer = null;
+    final sub = _sub;
+    _sub = null;
+    final channel = _channel;
+    _channel = null;
+    if (sub != null) {
+      unawaited(sub.cancel().then((_) {}, onError: (_) {}));
+    }
+    if (channel != null) {
+      unawaited(channel.sink.close().then((_) {}, onError: (_) {}));
+    }
   }
 
   void _markDown() {
@@ -211,35 +287,54 @@ class RendezvousClient {
 
   Future<void> _connect() async {
     if (_stopping) return;
+    final generation = ++_generation;
+    // 防御:上一连接若未被拆干净(不应发生),先拆再建,杜绝双订阅。
+    _teardownConnection();
     try {
       final channel = WebSocketChannel.connect(Uri.parse(url));
       _channel = channel;
       _sub = channel.stream.listen(
-        _onMessage,
-        onError: (_) => _onClosed(),
-        onDone: _onClosed,
+        (raw) => unawaited(_onMessage(raw, generation)),
+        onError: (_) => _onClosed(generation),
+        onDone: () => _onClosed(generation),
       );
+      // 建连失败也可能只经 ready 报告;与 stream onError 重复触发时
+      // 由代次守卫去重(首个 _onClosed 已作废本代次)。
+      unawaited(
+        channel.ready.then((_) {}, onError: (_) => _onClosed(generation)),
+      );
+      // 握手超时:长时间无 challenge/hello_ok 主动断开走重连。
+      _handshakeTimer = Timer(handshakeTimeout, () {
+        if (generation != _generation || _stopping) return;
+        if (!_up) _onClosed(generation);
+      });
       // 等服务器挑战帧驱动认证(见 _onMessage)。
     } catch (_) {
-      _scheduleReconnect();
+      _scheduleReconnect(generation);
     }
   }
 
-  void _onClosed() {
-    _channel = null;
-    _sub = null;
+  /// 当前代次连接已死(对端关闭/出错/看门狗判死/握手超时)。
+  /// 过期代次的迟到事件直接忽略,不动新连接的任何状态。
+  void _onClosed(int generation) {
+    if (generation != _generation || _stopping) return;
+    _generation++; // 作废本连接剩余回调(onError 后紧跟的 onDone 等)。
+    _teardownConnection();
     _markDown();
-    _scheduleReconnect();
+    _scheduleReconnect(_generation);
   }
 
-  void _scheduleReconnect() {
-    if (_stopping || (_reconnectTimer?.isActive ?? false)) return;
+  void _scheduleReconnect(int generation) {
+    if (_stopping || generation != _generation) return;
+    if (_reconnectTimer?.isActive ?? false) return;
     // ±50% 抖动:公共服务器重启时全体客户端不会齐连(thundering herd)。
     final jitterMs =
         _backoff.inMilliseconds +
         (Random().nextInt(_backoff.inMilliseconds + 1) -
             _backoff.inMilliseconds ~/ 2);
     _reconnectTimer = Timer(Duration(milliseconds: jitterMs), () {
+      if (generation != _generation || _stopping) return; // 已被 start/stop 取代
+      _reconnectTimer = null;
       _backoff = _backoff * 2 > const Duration(seconds: 30)
           ? const Duration(seconds: 30)
           : _backoff * 2;
@@ -258,78 +353,107 @@ class RendezvousClient {
   /// 最后一次收到服务器任何帧的时刻(ms):用于半开连接看门狗。
   int _lastFrameAt = 0;
 
-  Future<void> _onMessage(dynamic raw) async {
+  Future<void> _onMessage(dynamic raw, int generation) async {
+    if (generation != _generation) return; // 旧连接迟到帧:忽略
     if (raw is! String) return;
     _lastFrameAt = DateTime.now().millisecondsSinceEpoch;
-    Map<String, dynamic> f;
-    try {
-      f = jsonDecode(raw) as Map<String, dynamic>;
-    } catch (_) {
-      return;
-    }
+    final decoded = _tryJsonMap(raw);
+    if (decoded == null) return; // 畸形帧不毒化连接,直接丢弃
+    final f = decoded;
+    // 全程类型安全取值:服务器/中间人发畸形帧(字段类型不对、列表
+    // 元素类型不对)只丢该帧,不得抛 TypeError 毒化消息处理。
     switch (f['type']) {
       case 'challenge':
-        await _answerChallenge(f['nonce'] as String? ?? '');
+        final nonce = f['nonce'];
+        if (nonce is String && nonce.isNotEmpty) {
+          await _answerChallenge(nonce, generation);
+        }
       case 'hello_ok':
+        _handshakeTimer?.cancel();
+        _handshakeTimer = null;
         _up = true;
         _lastFrameAt = DateTime.now().millisecondsSinceEpoch;
         _backoff = const Duration(seconds: 1);
         _connected.add(true);
         subscribePeers();
         fetchMailbox();
-        _startMailPolling();
+        _startMailPolling(generation);
       case 'presence':
-        for (final raw in (f['online'] as List? ?? const [])) {
-          String id;
-          String? endpoint;
-          if (raw is String) {
-            id = raw; // 旧格式(纯 id 字符串)
-            endpoint = null;
-          } else {
-            final item = raw as Map<String, dynamic>;
-            id = item['id'] as String? ?? '';
-            final ep = item['endpoint'] as String?;
-            endpoint = (ep == null || ep.isEmpty) ? null : ep;
+        final online = f['online'];
+        if (online is List) {
+          for (final raw in online) {
+            String id;
+            String? endpoint;
+            if (raw is String) {
+              id = raw; // 旧格式(纯 id 字符串)
+              endpoint = null;
+            } else if (raw is Map) {
+              final rawId = raw['id'];
+              id = rawId is String ? rawId : '';
+              final ep = raw['endpoint'];
+              endpoint = (ep is String && ep.isNotEmpty) ? ep : null;
+            } else {
+              continue; // 畸形条目跳过,不影响其余 presence
+            }
+            if (id.isEmpty) continue;
+            final event = RendezvousPeerOnline(id: id, endpoint: endpoint);
+            _onlinePeers[id] = event;
+            _peerOnline.add(id);
+            _peerOnlineEx.add(event);
           }
-          if (id.isEmpty) continue;
-          final event = RendezvousPeerOnline(id: id, endpoint: endpoint);
-          _onlinePeers[id] = event;
-          _peerOnline.add(id);
-          _peerOnlineEx.add(event);
         }
-        for (final id in (f['offline'] as List? ?? const []).cast<String>()) {
-          _onlinePeers.remove(id);
-          _peerOffline.add(id);
+        final offline = f['offline'];
+        if (offline is List) {
+          for (final rawId in offline) {
+            if (rawId is! String || rawId.isEmpty) continue;
+            _onlinePeers.remove(rawId);
+            _peerOffline.add(rawId);
+          }
         }
       case 'peer_online':
-        final id = f['id'] as String? ?? '';
-        final ep = f['endpoint'] as String?;
+        final rawId = f['id'];
+        final id = rawId is String ? rawId : '';
         if (id.isEmpty) break;
+        final ep = f['endpoint'];
         final event = RendezvousPeerOnline(
           id: id,
-          endpoint: (ep == null || ep.isEmpty) ? null : ep,
+          endpoint: (ep is String && ep.isNotEmpty) ? ep : null,
         );
         _onlinePeers[id] = event;
         _peerOnline.add(id);
         _peerOnlineEx.add(event);
       case 'peer_offline':
-        final id = f['id'] as String? ?? '';
-        _onlinePeers.remove(id);
-        _peerOffline.add(id);
+        final rawId = f['id'];
+        if (rawId is! String || rawId.isEmpty) break;
+        _onlinePeers.remove(rawId);
+        _peerOffline.add(rawId);
       case 'signal':
-        await _handleSignal(f);
+        await _handleSignal(f, generation);
       case 'mailbox':
-        await _handleMailbox(f);
+        await _handleMailbox(f, generation);
       case 'error':
-        final msg = f['message'] as String? ?? '';
-        if (msg.isNotEmpty) _errors.add(msg);
+        final msg = f['message'];
+        if (msg is String && msg.isNotEmpty) _errors.add(msg);
         break;
     }
   }
 
+  /// JSON 解码为 Map,失败/非 Map 返回 null(畸形帧统一入口)。
+  Map<String, dynamic>? _tryJsonMap(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 日志/报错用短 id:短于 8 字符不抛 RangeError。
+  String _shortId(String id) => id.length <= 8 ? id : '${id.substring(0, 8)}…';
+
   /// 用身份证书私钥对挑战签名,完成认证。
   /// 摘要做域分隔 + 长度前缀(与服务器 authDigest 一致,签名协议卫生)。
-  Future<void> _answerChallenge(String nonce) async {
+  Future<void> _answerChallenge(String nonce, int generation) async {
     final deviceId = identity.deviceId;
     final fingerprint = identity.fingerprint;
     String lenPrefixed(String s) => '${s.length}:$s';
@@ -340,6 +464,7 @@ class RendezvousClient {
         '${lenPrefixed(nonce)}';
     final digest = sha256.convert(utf8.encode(material)).bytes;
     final sig = _ecSign(digest);
+    if (generation != _generation) return; // 连接已换代,不往新连接发旧 hello
     _send({
       'type': 'hello',
       'deviceId': deviceId,
@@ -387,30 +512,55 @@ class RendezvousClient {
     ];
   }
 
-  Future<void> _handleSignal(Map<String, dynamic> f) async {
-    final from = f['from'] as String? ?? '';
-    final data = f['data'] as String? ?? '';
+  /// 候选密钥:已配对令牌 + 进行中的邀请令牌(应对令牌轮换/未入账来源)。
+  /// 返回 (codecs, 是否已知对端, 是否有 fallback 令牌)——邮箱 ack
+  /// 分支需要区分"未知对端"(保留重试)与"已知对端解不开"(毒丸丢弃)。
+  (List<SecureCodec>, bool, bool) _candidateCodecs(String from) {
+    final known = _codecFor(from);
+    String? fallback;
+    try {
+      fallback = fallbackTokenProvider?.call();
+    } catch (_) {
+      fallback = null; // provider 异常不毒化消息处理
+    }
+    return (
+      <SecureCodec>[
+        if (known != null) known,
+        if (fallback != null) SecureCodec(fallback),
+      ],
+      known != null,
+      fallback != null,
+    );
+  }
+
+  Future<void> _handleSignal(Map<String, dynamic> f, int generation) async {
+    final rawFrom = f['from'];
+    final rawData = f['data'];
+    final from = rawFrom is String ? rawFrom : '';
+    final data = rawData is String ? rawData : '';
     if (from.isEmpty || data.isEmpty) return;
     // 反射防护:声称来自自己的信令直接丢弃。
     if (from == identity.deviceId) return;
 
-    // 候选密钥:已配对令牌 + 进行中的邀请令牌(应对令牌轮换/未入账来源)。
-    final codecs = <SecureCodec>[
-      if (_codecFor(from) != null) _codecFor(from)!,
-      if (fallbackTokenProvider?.call() != null)
-        SecureCodec(fallbackTokenProvider!()!),
-    ];
+    final (codecs, _, _) = _candidateCodecs(from);
     if (codecs.isEmpty) return;
 
-    final packed = base64Decode(data);
+    final Uint8List packed;
+    try {
+      packed = base64Decode(data);
+    } catch (_) {
+      return; // 畸形 base64:丢弃,不毒化连接
+    }
     final aad = _aad(from, identity.deviceId);
     for (final codec in codecs) {
       try {
         final plain = await codec.decrypt(packed, aad: aad);
-        final payload = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+        if (generation != _generation) return; // 旧连接迟到信令:忽略
+        final payload = _tryJsonMap(utf8.decode(plain));
+        if (payload == null) return; // 解密成功但载荷畸形:丢弃
         if (payload['kind'] == 'pair_answer') {
-          final blob = payload['blob'] as String? ?? '';
-          if (blob.isNotEmpty) _pairAnswers.add(blob);
+          final blob = payload['blob'];
+          if (blob is String && blob.isNotEmpty) _pairAnswers.add(blob);
           return;
         }
         _signals.add(RendezvousSignal(fromPeerId: from, payload: payload));
@@ -422,53 +572,82 @@ class RendezvousClient {
     // 全部解密失败(伪造/损坏),丢弃
   }
 
-  Future<void> _handleMailbox(Map<String, dynamic> f) async {
-    final items = (f['items'] as List? ?? const []);
+  Future<void> _handleMailbox(Map<String, dynamic> f, int generation) async {
+    final rawItems = f['items'];
+    if (rawItems is! List) return;
+    // 立即 ack 的 id:反射/伪造、畸形不可解、已知对端毒丸。
+    // 解密成功的不在此列——ack 后置到应用成功后(见 RendezvousMail.ack)。
     final ackIds = <int>[];
-    for (final raw in items) {
-      final item = raw as Map<String, dynamic>;
-      final from = item['from'] as String? ?? '';
-      final data = item['data'] as String? ?? '';
-      final id = (item['id'] as num?)?.toInt() ?? 0;
+    for (final raw in rawItems) {
+      if (generation != _generation) return; // 连接已换代:剩余未 ack,下次拉取重投
+      if (raw is! Map) continue; // 畸形条目:无 id 可 ack,跳过
+      final rawFrom = raw['from'];
+      final rawData = raw['data'];
+      final rawId = raw['id'];
+      final from = rawFrom is String ? rawFrom : '';
+      final data = rawData is String ? rawData : '';
+      final id = rawId is num ? rawId.toInt() : 0;
       if (from == identity.deviceId) {
-        ackIds.add(id); // 反射/伪造
+        if (id > 0) ackIds.add(id); // 反射/伪造:ack 丢弃
+        continue;
+      }
+      if (from.isEmpty || data.isEmpty) {
+        if (id > 0) ackIds.add(id); // 畸形条目永不可解:ack 丢弃防堵队
+        continue;
+      }
+      final Uint8List packed;
+      try {
+        packed = base64Decode(data);
+      } catch (_) {
+        if (id > 0) ackIds.add(id); // 畸形 base64 永不可解:ack 丢弃
         continue;
       }
       final aad = _aad(from, identity.deviceId);
-      var handled = false;
-      // 候选密钥:已配对令牌 + fallback 邀请令牌(旧版邮箱没有 fallback,
-      // 令牌轮换/恢复场景下的合法信封会被永久删除——服务器已删无重试)。
-      final codecs = <SecureCodec>[
-        if (_codecFor(from) != null) _codecFor(from)!,
-        if (fallbackTokenProvider?.call() != null)
-          SecureCodec(fallbackTokenProvider!()!),
-      ];
+      final (codecs, knownPeer, _) = _candidateCodecs(from);
+      Uint8List? plain;
       for (final codec in codecs) {
         try {
-          final plain = await codec.decrypt(base64Decode(data), aad: aad);
-          _mail.add(
-            RendezvousMail(id: id, fromPeerId: from, envelopeBytes: plain),
-          );
-          handled = true;
+          plain = await codec.decrypt(packed, aad: aad);
           break;
         } catch (_) {
           continue;
         }
       }
-      if (handled) {
-        ackIds.add(id);
-      } else if (codecs.isEmpty) {
-        // 未配对来源且无 fallback:丢弃并删除。
-        ackIds.add(id);
+      if (generation != _generation) return; // 解密期间换代:不投递不 ack,重投
+      if (plain != null) {
+        // 解密成功:投递 + 挂 ack 回调,不立即 ack。应用层成功落库后
+        // 调用 mail.ack() 才删服务器副本;崩溃/应用失败则下次重投。
+        // ack 经当前连接发送(不捕获投递代次——服务器按本设备邮箱删);
+        // 调用时未连接/未认证则静默放弃,靠重投 + 幂等去重兜底。
+        _mail.add(
+          RendezvousMail(
+            id: id,
+            fromPeerId: from,
+            envelopeBytes: plain,
+            ack: () {
+              if (!_up) return;
+              ackMailbox([id]);
+            },
+          ),
+        );
+      } else if (!knownPeer) {
+        // 对端未知(未配对/未入账):无论有无 fallback 令牌都【不 ack】。
+        // 无 fallback 时根本没密钥可试;有 fallback 但解不开,可能是
+        // 对方已用轮换令牌加密、配对入账后才解得开。保留在服务器,
+        // 配对完成后下次拉取重试;若入账后仍解不开,走下面毒丸分支清理。
+        // 静默保留(有无 fallback 策略一致):轮询每 15s 会再见到,
+        // 报错只会刷屏。
+        continue;
       } else {
-        // 有密钥但解密失败:疑似毒消息/密钥不匹配。延迟 ack 重试一次
-        //(等 fallback 令牌就位);仍然失败下次轮询会再见到——为防
-        // 毒消息无限循环,直接 ack 并报错。
-        _errors.add('邮箱消息解密失败(来自 ${from.substring(0, 8)}…)');
-        ackIds.add(id);
+        // 已知对端但令牌(含 fallback)全解不开:旧令牌邮件永不可解的
+        // 毒丸。ack 丢弃防堵队/占邮箱配额,并报错让用户可见。
+        _errors.add('邮箱消息解密失败(来自 ${_shortId(from)})');
+        if (id > 0) ackIds.add(id);
       }
     }
-    if (ackIds.isNotEmpty) ackMailbox(ackIds);
+    if (ackIds.isNotEmpty && generation == _generation) {
+      ackMailbox(ackIds);
+    }
   }
 
   /// E2E 上下文绑定:sender|recipient 进 AAD,密文被反射/重定向到
@@ -529,7 +708,8 @@ class RendezvousClient {
     _errors.add('离线邮箱投递失败(目标 $toPeerId)');
   }
 
-  /// 拉取离线信封(mail 事件逐封到达,处理后自动 ack)。
+  /// 拉取离线信封(mail 事件逐封到达;应用成功后调 mail.ack() 确认,
+  /// 未 ack 的信封下次拉取会重投,应用层须幂等去重)。
   void fetchMailbox() {
     if (!_up) return;
     _send({'type': 'mailbox_fetch'});

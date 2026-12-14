@@ -20,6 +20,7 @@ class Peer {
     this.lastSeenMs,
     this.myAppliedSeq = 0,
     this.peerAppliedSeq = 0,
+    this.peerEpoch = 0,
     this.certDerBase64 = '',
   });
 
@@ -47,6 +48,10 @@ class Peer {
 
   /// 对方已应用的、我的 ops 的最大 seq(对方 Hello/Ack 回报,用于 ops 压缩)。
   int peerAppliedSeq;
+
+  /// 对端序号纪元(Hello.epoch)。0 = 尚未见过(旧版本对端或未建连);
+  /// 变化说明对端已重装/清库、序号空间重置,双向游标须清零重放。
+  int peerEpoch;
 }
 
 /// 聊天消息(两端内容一致;file_path/file_state 为本端簿记,不同步)。
@@ -294,6 +299,10 @@ class Store {
         msg_id TEXT PRIMARY KEY,
         at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
     ''');
     // 轻量迁移:老库补列(已存在则忽略报错)。
     // 整个回填包在一个事务里:崩溃时整体回滚,不会留下 pseq=0 的 op
@@ -411,6 +420,13 @@ class Store {
         'peers',
         'ALTER TABLE peers ADD COLUMN pending_unpair INTEGER NOT NULL DEFAULT 0',
         'pending_unpair',
+      );
+      // 对端序号纪元(Hello.epoch):存量行 0 = 未见过,首次收到只记录
+      // 不重置游标,兼容升级前已同步的进度。
+      addCol(
+        'peers',
+        'ALTER TABLE peers ADD COLUMN peer_epoch INTEGER NOT NULL DEFAULT 0',
+        'peer_epoch',
       );
       // ops (peer_id, pseq) 唯一:先清掉历史重复行再建唯一索引。
       _db.execute(
@@ -537,6 +553,57 @@ class Store {
     ]);
   }
 
+  void setPeerEpoch(String deviceId, int epoch) {
+    _db.execute('UPDATE peers SET peer_epoch=? WHERE device_id=?', [
+      epoch,
+      deviceId,
+    ]);
+  }
+
+  int? _localEpoch;
+
+  /// 本机序号纪元:数据库首次需要时生成随机正 int64(<2^62)并持久化
+  /// 到 meta 表;重装/清库后新库重新生成,对端据此识别序号空间重置。
+  /// 备份恢复会连同纪元一起恢复(与游标同属一份快照,语义自洽)。
+  int get localEpoch {
+    final cached = _localEpoch;
+    if (cached != null) return cached;
+    final rows = _db.select("SELECT value FROM meta WHERE key='sync_epoch'");
+    var epoch = rows.isEmpty
+        ? 0
+        : (int.tryParse(rows.first['value'] as String) ?? 0);
+    if (epoch <= 0) {
+      final rnd = math.Random.secure();
+      // 两段 31 位拼成 <2^62 的正数,避开符号位与 JS 安全整数边界问题。
+      epoch = (rnd.nextInt(1 << 31) << 31) | rnd.nextInt(1 << 31);
+      if (epoch == 0) epoch = 1;
+      _db.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('sync_epoch', ?)",
+        ['$epoch'],
+      );
+    }
+    return _localEpoch = epoch;
+  }
+
+  /// 我已发给 [deviceId] 的最大 op seq。appendOp 先自增 next_op_seq
+  /// 再以其为 seq,故 next_op_seq 本身即已发最大值(从未发过 = 0)。
+  int maxIssuedSeq(String deviceId) {
+    final rows = _db.select(
+      'SELECT next_op_seq AS n FROM peers WHERE device_id=?',
+      [deviceId],
+    );
+    return rows.isEmpty ? 0 : (rows.first['n'] as int? ?? 0);
+  }
+
+  /// 把对端回报的游标钳制到 [0, 已发最大 seq]:诚实对端不可能应用
+  /// 我从未发出的 seq,超大/负数游标必然来自伪造、纪元错位或损坏,
+  /// 不得据此压缩 ops 或标记送达(调用方对越界值整体忽略)。
+  int clampPeerCursor(String deviceId, int cursor) {
+    if (cursor <= 0) return 0;
+    final max = maxIssuedSeq(deviceId);
+    return cursor > max ? max : cursor;
+  }
+
   Peer _peerFromRow(Row r) => Peer(
     deviceId: r['device_id'] as String,
     deviceName: r['device_name'] as String,
@@ -551,6 +618,7 @@ class Store {
     lastSeenMs: r['last_seen_ms'] as int?,
     myAppliedSeq: r['my_applied_seq'] as int,
     peerAppliedSeq: r['peer_applied_seq'] as int,
+    peerEpoch: (r['peer_epoch'] as int?) ?? 0,
     certDerBase64: (r['cert_der'] as String?) ?? '',
   );
 
@@ -660,6 +728,17 @@ class Store {
     for (final batch in _chunks(msgIds, 500)) {
       final marks = List.filled(batch.length, '?').join(',');
       _tx(() {
+        // 墓碑作用域:只给"在本会话内"或"本地尚不存在"的消息写墓碑
+        // (后者防删除先于消息到达时迟到投递复活)。已存在于其他会话
+        // 的 msg_id 不写墓碑——否则任一已配对对端可在自己会话里发一条
+        // 删除,跨会话抑制/封杀不属于它的消息。
+        final elsewhere = _db
+            .select(
+              'SELECT msg_id FROM messages WHERE conv_id<>? AND msg_id IN ($marks)',
+              [convId, ...batch],
+            )
+            .map((r) => r['msg_id'] as String)
+            .toSet();
         _db.execute(
           'DELETE FROM messages WHERE conv_id=? AND msg_id IN ($marks)',
           [convId, ...batch],
@@ -668,6 +747,7 @@ class Store {
           'INSERT OR REPLACE INTO deleted_msgs (msg_id, at_ms) VALUES (?,?)',
         );
         for (final id in batch) {
+          if (elsewhere.contains(id)) continue;
           stmt.execute([id, now]);
         }
         stmt.close();
@@ -1053,11 +1133,15 @@ class Store {
     return out;
   }
 
-  /// 对端已 ACK 的 op 压缩清理。
+  /// 对端已 ACK 的 op 压缩清理。游标先钳制到已发最大值:
+  /// 超大游标(伪造/纪元错位)不得把未确认的 op 一并删掉;
+  /// 解绑清理传 1<<62 仍可删光已发 op(钳制后 = 全部)。
   void compactOps(String peerId, int ackedSeq) {
+    final clamped = clampPeerCursor(peerId, ackedSeq);
+    if (clamped <= 0) return;
     _db.execute('DELETE FROM ops WHERE peer_id=? AND pseq<=?', [
       peerId,
-      ackedSeq,
+      clamped,
     ]);
   }
 
