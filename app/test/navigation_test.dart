@@ -236,7 +236,7 @@ void main() {
     }
   });
 
-  testWidgets('桌面左侧分别进入发现与联系人，设置只留底部头像入口', (tester) async {
+  testWidgets('桌面汉堡菜单分别进入发现与联系人，设置在菜单里', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -253,22 +253,26 @@ void main() {
     activeEngine = engine;
     try {
       await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
-      expect(find.byTooltip(L10n.t('nav.home')), findsOneWidget);
-      expect(find.byTooltip(L10n.t('nav.discovery')), findsOneWidget);
-      expect(find.byTooltip(L10n.t('nav.contacts')), findsOneWidget);
-      // 设置齿轮已删,底部头像是唯一设置入口。
+      // Telegram Desktop:无图标栏,汉堡菜单是唯一导航入口。
+      expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
       expect(find.byIcon(Icons.settings_outlined), findsNothing);
-      expect(find.byTooltip('我的 · 设置'), findsOneWidget);
 
-      await tester.tap(find.byTooltip(L10n.t('nav.discovery')));
-      await tester.pump();
+      await tester.tap(find.byIcon(Icons.menu_rounded));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text(L10n.t('nav.settings')), findsOneWidget);
+      await tester.tap(find.text(L10n.t('nav.discovery')).last);
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byType(DevicesPage), findsOneWidget);
       expect(find.byType(ContactsPage), findsNothing);
       expect(find.byType(ConnectPage), findsNothing);
 
-      await tester.tap(find.byTooltip(L10n.t('nav.contacts')));
+      await tester.tap(find.byTooltip('返回聊天'));
       await tester.pump();
+      await tester.tap(find.byIcon(Icons.menu_rounded));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text(L10n.t('nav.contacts')).last);
+      await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byType(ContactsPage), findsOneWidget);
       expect(find.text(L10n.t('devices.nearby')), findsNothing);
