@@ -58,3 +58,6 @@ shots/
 
 # 菜单/间距截图基线：由 app/tool/menu_screenshots.dart 生成，仅本地查看
 app/tool/goldens/
+
+# Rust 原生核心构建产物(hook 构建期生成,不入库)
+native/llcrypto/target/

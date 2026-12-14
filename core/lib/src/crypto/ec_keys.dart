@@ -146,3 +146,17 @@ Uint8List ecdhSharedSecret(String keyPem, List<int> peerCertDer) {
   out.setRange(32 - raw.length, 32, raw);
   return out;
 }
+
+/// 私钥标量 32B(原生 llcrypto 入参)。只在调用栈短暂存在。
+Uint8List privateScalar32(String keyPem) {
+  final d = ecPrivateKeyOfPem(keyPem).d;
+  if (d == null) throw const FormatException('private key has no scalar');
+  return fixed32(d);
+}
+
+/// 证书公钥未压缩点 65B(0x04||X||Y,原生 llcrypto 入参)。
+Uint8List publicPoint65OfCertDer(List<int> certDer) {
+  final q = ecPublicKeyOfCertDer(certDer).Q;
+  if (q == null) throw const FormatException('cert public key has no point');
+  return q.getEncoded(false);
+}

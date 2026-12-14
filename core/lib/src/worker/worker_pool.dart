@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' hide Hmac;
 import 'package:cryptography/cryptography.dart';
 
 import '../crypto/ec_keys.dart';
+import '../native/native_crypto.dart';
 
 /// Worker Isolate 池:把 CPU 密集的密码学/哈希计算移出 UI 主线程。
 ///
@@ -369,9 +370,31 @@ Uint8List _bytes(Object? v) {
   return v as Uint8List;
 }
 
+/// 原生 llcrypto 可用则走原生(在 worker 内同步 FFI,不阻塞主线程),
+/// 不可用或原生异常时回退 Dart 实现。认证失败(StateError)不回退,
+/// 避免掩盖篡改信号——原生与 Dart 的认证错误语义一致。
+T _nativeOr<T>(T Function() native, T Function() dart) {
+  if (!NativeCrypto.available) return dart();
+  try {
+    return native();
+  } on StateError catch (e) {
+    if (e.message == 'aes-gcm authentication failed') rethrow;
+    return dart();
+  } catch (_) {
+    return dart();
+  }
+}
+
 Future<Object?> _runTask(String kind, List<Object?> p) async {
   switch (kind) {
     case 'sha256File':
+      if (NativeCrypto.available) {
+        try {
+          return hex.encode(NativeCrypto.sha256File(p[0] as String));
+        } catch (_) {
+          // 回退 Dart 流式哈希(文件不存在时由 Dart 路径抛原始异常)。
+        }
+      }
       final acc = AccumulatorSink<Digest>();
       final input = sha256.startChunkedConversion(acc);
       await for (final chunk in File(p[0] as String).openRead()) {
@@ -381,8 +404,25 @@ Future<Object?> _runTask(String kind, List<Object?> p) async {
       acc.close();
       return acc.events.single.toString();
     case 'sha256Bytes':
-      return sha256.convert(_bytes(p[0])).toString();
+      return _nativeOr(
+        () => hex.encode(NativeCrypto.sha256(_bytes(p[0]))),
+        () => sha256.convert(_bytes(p[0])).toString(),
+      );
     case 'aesGcmEncrypt':
+      if (NativeCrypto.available) {
+        try {
+          return TransferableTypedData.fromList([
+            NativeCrypto.aesGcmEncrypt(
+              key: p[0] as Uint8List,
+              nonce: p[1] as Uint8List,
+              aad: p[2] as Uint8List,
+              plaintext: _bytes(p[3]),
+            ),
+          ]);
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       final box = await AesGcm.with256bits().encrypt(
         _bytes(p[3]),
         secretKey: SecretKey(p[0] as Uint8List),
@@ -394,6 +434,23 @@ Future<Object?> _runTask(String kind, List<Object?> p) async {
       out.setRange(box.cipherText.length, out.length, box.mac.bytes);
       return TransferableTypedData.fromList([out]);
     case 'aesGcmDecrypt':
+      if (NativeCrypto.available) {
+        try {
+          return TransferableTypedData.fromList([
+            NativeCrypto.aesGcmDecrypt(
+              key: p[0] as Uint8List,
+              nonce: p[1] as Uint8List,
+              aad: p[2] as Uint8List,
+              ctTag: _bytes(p[3]),
+            ),
+          ]);
+        } on StateError catch (e) {
+          if (e.message == 'aes-gcm authentication failed') rethrow;
+          // 其他原生错误回退 Dart。
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       final ctTag = _bytes(p[3]);
       if (ctTag.length < 16) {
         throw StateError('aes-gcm authentication failed');
@@ -413,6 +470,18 @@ Future<Object?> _runTask(String kind, List<Object?> p) async {
         throw StateError('aes-gcm authentication failed');
       }
     case 'pbkdf2':
+      if (NativeCrypto.available) {
+        try {
+          return NativeCrypto.pbkdf2(
+            password: utf8Bytes(p[0] as String),
+            salt: p[1] as Uint8List,
+            iterations: p[2] as int,
+            outLen: (p[3] as int) ~/ 8,
+          );
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       final kdf = Pbkdf2(
         macAlgorithm: Hmac.sha256(),
         iterations: p[2] as int,
@@ -424,17 +493,42 @@ Future<Object?> _runTask(String kind, List<Object?> p) async {
       );
       return Uint8List.fromList(await key.extractBytes());
     case 'ecdsaSign':
-      return ecdsaSignMessage(p[0] as String, p[1] as Uint8List);
+      return _nativeOr(
+        () => NativeCrypto.ecdsaSign(
+          privateScalar32(p[0] as String),
+          p[1] as Uint8List,
+        ),
+        () => ecdsaSignMessage(p[0] as String, p[1] as Uint8List),
+      );
     case 'ecdsaSignDigest':
-      return ecdsaSignDigest(p[0] as String, p[1] as Uint8List);
+      return _nativeOr(
+        () => NativeCrypto.ecdsaSignDigest(
+          privateScalar32(p[0] as String),
+          p[1] as Uint8List,
+        ),
+        () => ecdsaSignDigest(p[0] as String, p[1] as Uint8List),
+      );
     case 'ecdsaVerify':
-      return ecdsaVerifyWithCertDer(
-        p[0] as Uint8List,
-        p[1] as Uint8List,
-        p[2] as Uint8List,
+      return _nativeOr(
+        () => NativeCrypto.ecdsaVerify(
+          publicPoint65OfCertDer(p[0] as Uint8List),
+          p[1] as Uint8List,
+          p[2] as Uint8List,
+        ),
+        () => ecdsaVerifyWithCertDer(
+          p[0] as Uint8List,
+          p[1] as Uint8List,
+          p[2] as Uint8List,
+        ),
       );
     case 'ecdh':
-      return ecdhSharedSecret(p[0] as String, p[1] as Uint8List);
+      return _nativeOr(
+        () => NativeCrypto.ecdh(
+          privateScalar32(p[0] as String),
+          publicPoint65OfCertDer(p[1] as Uint8List),
+        ),
+        () => ecdhSharedSecret(p[0] as String, p[1] as Uint8List),
+      );
     case 'debugSleep':
       // 测试专用:模拟长任务(取消/背压/并发验证)。
       final ms = p[0] as int;
