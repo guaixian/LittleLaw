@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
@@ -6,6 +8,21 @@ import 'webrtc_link.dart';
 
 /// 全局导航键(弹页/事件直接跳转)。
 final navigatorKey = GlobalKey<NavigatorState>();
+
+/// 桌面三栏外壳的宽度阈值:窗口宽度达到此值才用三栏壳,
+/// 窄于此值退回移动端底部胶囊导航。各处统一用此常量,勿再写死数字。
+const double desktopShellBreakpoint = 850;
+
+/// 当前是否处于桌面三栏外壳(桌面平台 + 宽屏):打开会话时走
+/// requestDesktopChat 嵌入右栏,而不是 push 全屏聊天页盖住三栏。
+bool get isDesktopShell {
+  final ctx = navigatorKey.currentContext;
+  if (ctx == null) return false;
+  if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
+    return false;
+  }
+  return MediaQuery.sizeOf(ctx).width >= desktopShellBreakpoint;
+}
 
 /// 全局引擎引用(BootPage 初始化;气泡等无 context 组件用)。
 LittleLawEngine? activeEngine;
@@ -126,23 +143,32 @@ class DesktopChatRequest {
     this.key, {
     required this.isGroup,
     required this.seq,
+    this.highlightMsgId,
   });
 
   /// 会话裸 id:群为 groupId,1:1 为对方 deviceId(与外壳 _activeKey 同口径)。
   final String key;
   final bool isGroup;
   final int seq;
+
+  /// 搜索定位:打开会话后滚动到该消息并短暂高亮(见 ChatPage.highlightMsgId)。
+  final String? highlightMsgId;
 }
 
 final desktopChatRequest = ValueNotifier<DesktopChatRequest?>(null);
 
 int _desktopChatSeq = 0;
 
-void requestDesktopChat(String key, {required bool isGroup}) {
+void requestDesktopChat(
+  String key, {
+  required bool isGroup,
+  String? highlightMsgId,
+}) {
   desktopChatRequest.value = DesktopChatRequest(
     key,
     isGroup: isGroup,
     seq: ++_desktopChatSeq,
+    highlightMsgId: highlightMsgId,
   );
 }
 

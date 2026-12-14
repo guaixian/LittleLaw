@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
@@ -10,17 +8,6 @@ import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
-
-/// 当前是否处于桌面三栏外壳(宽屏桌面):转发后不 push 全屏聊天页,
-/// 由外壳 _activeKey 驱动嵌入面板。
-bool get isDesktopShell {
-  final ctx = navigatorKey.currentContext;
-  if (ctx == null) return false;
-  if (!(Platform.isWindows || Platform.isMacOS || Platform.isLinux)) {
-    return false;
-  }
-  return MediaQuery.sizeOf(ctx).width >= 850;
-}
 
 /// 转发选择器:把内容(text / 文件,可多个)发到某个会话(1:1 或群)。
 /// 供消息长按"转发"、批量转发与系统分享入口共用。
@@ -33,24 +20,21 @@ Future<void> showForwardPicker(
 }) {
   final ctx = navigatorKey.currentContext;
   if (ctx == null) return Future.value();
-  final files = [
-    ?filePath,
-    ...?filePaths,
-  ];
-  final allTexts = [
-    ?text,
-    ...?texts,
-  ];
+  final files = [?filePath, ...?filePaths];
+  final allTexts = [?text, ...?texts];
   return showGlassDialog<void>(
     context: ctx,
     width: 400,
-    builder: (dialogCtx) => SizedBox(
-      height: 440,
+    // 高度自适应:会话少时弹窗贴合内容,不留固定 440 的大空块;
+    // 多时封顶 440 内部滚动(_ForwardSheet 的 ListView shrinkWrap)。
+    builder: (dialogCtx) => ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 440),
       child: _ForwardSheet(
         engine: engine,
         text: allTexts.isEmpty ? null : allTexts.first,
-        extraTexts:
-            allTexts.length > 1 ? allTexts.sublist(1) : const <String>[],
+        extraTexts: allTexts.length > 1
+            ? allTexts.sublist(1)
+            : const <String>[],
         filePaths: files.isEmpty ? null : files,
         controller: ScrollController(),
         onClose: () => Navigator.of(dialogCtx).pop(),
@@ -148,12 +132,19 @@ class _ForwardSheet extends StatelessWidget {
     final peers = engine.peers;
     final groups = engine.groups;
     return ListView(
+      // shrinkWrap:高度随内容收缩(上限由外层 ConstrainedBox 封顶),
+      // 否则 ListView 会撑满 maxHeight,自适应失效。
+      shrinkWrap: true,
       controller: controller,
       padding: const EdgeInsets.symmetric(vertical: GlassSpace.xs),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(
-              GlassSpace.sm, GlassSpace.xs, GlassSpace.sm, GlassSpace.sm),
+            GlassSpace.sm,
+            GlassSpace.xs,
+            GlassSpace.sm,
+            GlassSpace.sm,
+          ),
           child: Text(L10n.t('forward.title'), style: GlassText.title3(p)),
         ),
         for (final g in groups)
@@ -198,8 +189,7 @@ class _ForwardSheet extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.all(GlassSpace.xxl),
             child: Center(
-              child: Text(L10n.t('forward.empty'),
-                  style: GlassText.caption(p)),
+              child: Text(L10n.t('forward.empty'), style: GlassText.caption(p)),
             ),
           ),
       ],

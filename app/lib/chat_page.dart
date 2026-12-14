@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show max, min;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -35,6 +36,7 @@ class ChatPage extends StatefulWidget {
     this.embedded = false,
     this.onClose,
     this.highlightMsgId,
+    this.visible = true,
   });
   final Peer peer;
   final LittleLawEngine engine;
@@ -50,13 +52,27 @@ class ChatPage extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onClose;
 
+  /// 当前是否真正可见。桌面 IndexedStack 保活切 Tab 后本页仍挂载,
+  /// visible=false 时不得占 activeChat 注册表(否则压通知)、不得
+  /// markRead 清未读、不得把对端剪贴板写进本机剪贴板;恢复可见时
+  /// 重新注册并 markRead 一次。整页 push / 普通嵌入恒为 true。
+  final bool visible;
+
   @override
   State<ChatPage> createState() => _ChatPageState();
 }
 
 class _ChatPageState extends State<ChatPage> {
   final _input = TextEditingController();
+  final _inputFocus = FocusNode();
   final _scroll = ScrollController();
+
+  /// 输入框是否有可发送文本(驱动发送钮置灰)。
+  bool _hasText = false;
+
+  /// 聊天列实际宽度(消息列表 LayoutBuilder 写入):气泡最大宽按列宽
+  /// 算而非整窗宽,桌面三栏下气泡不再占满右栏。0 = 尚未布局。
+  double _columnWidth = 0;
   final _chatMenuButtonKey = GlobalKey();
   final _subscriptions = <StreamSubscription>[];
 
@@ -212,9 +228,33 @@ class _ChatPageState extends State<ChatPage> {
     });
   }
 
+  /// 注册到 activeChat 栈(压通知用);已注册时不重复入栈。
+  void _registerActiveChat() {
+    if (_chatToken != null) return;
+    _chatToken = registerActiveChat(
+      _isGroup ? groupChatKey(_convKey) : peerChatKey(_convKey),
+    );
+  }
+
+  /// 注销自己那一条注册(栈式注册表按 token 精确移除,不动他人)。
+  void _unregisterActiveChat() {
+    final token = _chatToken;
+    if (token == null) return;
+    _chatToken = null;
+    unregisterActiveChat(token);
+  }
+
+  /// 输入变化:只在空/非空翻转时 setState,避免每敲一字整页重绘。
+  void _onInputChanged() {
+    final has = _input.text.trim().isNotEmpty;
+    if (has == _hasText || !mounted || _disposed) return;
+    setState(() => _hasText = has);
+  }
+
   @override
   void initState() {
     super.initState();
+    _input.addListener(_onInputChanged);
     final engine = widget.engine;
     _highlightTargetId = widget.highlightMsgId;
     final highlighted = widget.highlightMsgId == null
@@ -224,9 +264,12 @@ class _ChatPageState extends State<ChatPage> {
     _messages = highlighted ?? _loadWindow(_pageLimit);
     if (highlighted == null) _loadedLimit = _pageLimit;
     _online = !_isGroup && engine.isOnline(_convKey);
-    _chatToken = registerActiveChat(
-        _isGroup ? groupChatKey(_convKey) : peerChatKey(_convKey));
-    engine.markRead(_convKey); // 打开即已读
+    // 隐藏保活(visible=false)时不注册、不清未读:切走的 Tab 里的
+    // 会话行为上不算"打开",新消息应正常计未读/弹通知。
+    if (widget.visible) {
+      _registerActiveChat();
+      engine.markRead(_convKey); // 打开即已读
+    }
 
     _subscriptions.add(
       engine.events.listen((e) {
@@ -237,7 +280,8 @@ class _ChatPageState extends State<ChatPage> {
         var changed = false;
         if (e is MessageAdded && e.peerId == _convKey) {
           changed = true;
-          engine.markRead(_convKey); // 会话打开时新消息自动已读
+          // 隐藏保活时不清未读,等切回来(visible 变 true)再 markRead。
+          if (widget.visible) engine.markRead(_convKey);
         } else if (e is MessagesDeleted && e.peerId == _convKey) {
           if (e.clearAll) {
             _selection.clear();
@@ -275,8 +319,10 @@ class _ChatPageState extends State<ChatPage> {
             });
           }
         } else if (e is ClipboardReceived &&
+            widget.visible &&
             !_isGroup &&
             e.peerId == _convKey) {
+          // 隐藏保活时不写本机剪贴板,避免切走后剪贴板被悄悄改掉。
           Clipboard.setData(ClipboardData(text: e.text));
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -336,6 +382,25 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void didUpdateWidget(covariant ChatPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 可见性翻转(桌面切 Tab 保活):隐藏时注销 activeChat 并释放
+    // 输入焦点(否则 Enter/Esc/Ctrl+V 还会打到隐藏页);恢复可见时
+    // 重新注册、markRead 一次清掉期间积累的未读,嵌入式顺带聚焦。
+    if (widget.visible != oldWidget.visible) {
+      if (widget.visible) {
+        _registerActiveChat();
+        widget.engine.markRead(_convKey);
+        if (widget.embedded) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_disposed && widget.visible) {
+              _inputFocus.requestFocus();
+            }
+          });
+        }
+      } else {
+        _unregisterActiveChat();
+        if (_inputFocus.hasFocus) _inputFocus.unfocus();
+      }
+    }
     // 同一 State 被复用时收到新的搜索定位目标:扩窗加载并滚动高亮。
     final target = widget.highlightMsgId;
     if (target == null || target == oldWidget.highlightMsgId) return;
@@ -369,7 +434,7 @@ class _ChatPageState extends State<ChatPage> {
     _selection.clear();
     _transfers.clear();
     _plainFutures.clear();
-    if (_chatToken != null) unregisterActiveChat(_chatToken!);
+    _unregisterActiveChat();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (widget.embedded) {
@@ -456,8 +521,9 @@ class _ChatPageState extends State<ChatPage> {
   @override
   void dispose() {
     _disposed = true;
-    widget.engine.markRead(_convKey);
-    if (_chatToken != null) unregisterActiveChat(_chatToken!);
+    // 隐藏保活状态下被卸载同样不清未读(期间的消息用户还没看过)。
+    if (widget.visible) widget.engine.markRead(_convKey);
+    _unregisterActiveChat();
     _recordTicker?.cancel();
     _onlineConfirmTimer?.cancel();
     _highlightTimer?.cancel();
@@ -476,7 +542,9 @@ class _ChatPageState extends State<ChatPage> {
     for (final s in _subscriptions) {
       s.cancel();
     }
+    _input.removeListener(_onInputChanged);
     _input.dispose();
+    _inputFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -526,6 +594,15 @@ class _ChatPageState extends State<ChatPage> {
 
   // ------------------------------------------------------------ 发送
 
+  /// 通话钮点击:离线时按钮置灰但仍可点,给 toast 说明而非无反应。
+  void _callPressed({required bool video}) {
+    if (!_online) {
+      showToast('对方离线,无法发起通话', type: ToastType.info);
+      return;
+    }
+    unawaited(_startCall(video: video));
+  }
+
   /// 发起音视频通话。
   Future<void> _startCall({required bool video}) async {
     final calls = callManager;
@@ -543,6 +620,13 @@ class _ChatPageState extends State<ChatPage> {
         builder: (_) => CallPage(manager: calls),
       ),
     );
+  }
+
+  /// Enter 发送入口:隐藏保活 / IME 组合态(拼音选词确认)时不发送。
+  void _sendOnEnter() {
+    if (!widget.visible) return;
+    if (_input.value.composing.isValid) return;
+    unawaited(_sendText());
   }
 
   Future<void> _sendText() async {
@@ -569,6 +653,10 @@ class _ChatPageState extends State<ChatPage> {
       showToast('发送失败,草稿已保留', type: ToastType.error);
     } finally {
       _sendingText = false;
+      // 发送后保持/夺回输入焦点:点发送钮或 Enter 后都能直接接着打。
+      if (mounted && !_disposed && widget.visible) {
+        _inputFocus.requestFocus();
+      }
     }
   }
 
@@ -587,9 +675,8 @@ class _ChatPageState extends State<ChatPage> {
           : await widget.engine.sendFile(_convKey, path);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('发送失败: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('发送失败: $e')));
       }
     }
   }
@@ -697,6 +784,8 @@ class _ChatPageState extends State<ChatPage> {
   /// 2) 剪贴板是文件(资源管理器复制)→ 弹窗确认 发送/取消;
   /// 3) 纯文本 → 按原生行为插入输入框。
   Future<void> _handlePasteKey() async {
+    // 隐藏保活时不响应粘贴(焦点已释放,这里再兜一层)。
+    if (!widget.visible) return;
     // 图片优先(复制图片时通常同时带文本,以图片为准)。
     final imagePath = await ShareOut.clipboardImagePath();
     if (imagePath != null && File(imagePath).existsSync()) {
@@ -804,20 +893,64 @@ class _ChatPageState extends State<ChatPage> {
         platform == TargetPlatform.linux;
   }
 
-  /// 桌面输入框右键菜单:粘贴(统一入口)。
+  /// 桌面输入框右键菜单:恢复系统菜单项(剪切/复制/全选等按选区状态
+  /// 由 EditableText 给出),唯独"粘贴"改走统一入口(图片直接发送、
+  /// 文件弹窗确认、文本插入)。剪贴板只有图片/文件时系统项可能不含
+  /// 粘贴(无文本),此时手动补一项,免得右键粘贴图/文件入口消失。
   Widget _pasteContextMenu(BuildContext ctx, EditableTextState editable) {
+    ContextMenuButtonItem pasteItem(String? label) => ContextMenuButtonItem(
+      type: ContextMenuButtonType.paste,
+      label: label ?? L10n.t('common.paste'),
+      onPressed: () {
+        ContextMenuController.removeAny();
+        unawaited(_handlePasteKey());
+      },
+    );
+    final items = <ContextMenuButtonItem>[];
+    var hasPaste = false;
+    for (final item in editable.contextMenuButtonItems) {
+      if (item.type == ContextMenuButtonType.paste) {
+        hasPaste = true;
+        items.add(pasteItem(item.label));
+      } else {
+        items.add(item);
+      }
+    }
+    if (!hasPaste) {
+      final selectAllAt = items.indexWhere(
+        (item) => item.type == ContextMenuButtonType.selectAll,
+      );
+      if (selectAllAt >= 0) {
+        items.insert(selectAllAt, pasteItem(null));
+      } else {
+        items.add(pasteItem(null));
+      }
+    }
     return AdaptiveTextSelectionToolbar.buttonItems(
       anchors: editable.contextMenuAnchors,
-      buttonItems: [
-        ContextMenuButtonItem(
-          label: L10n.t('common.paste'),
-          onPressed: () {
-            ContextMenuController.removeAny();
-            unawaited(_handlePasteKey());
-          },
-        ),
-      ],
+      buttonItems: items,
     );
+  }
+
+  /// Esc 分层退出:多选态 → 附件面板 → 关闭嵌入面板。返回是否已处理;
+  /// 无可退层时返回 false 让事件继续传播(不吞系统/上层 Esc)。
+  /// 弹窗在上层路由时本页不处理(焦点本就不在本页,isCurrent 再兜底)。
+  bool _handleEscape() {
+    if (!widget.visible) return false;
+    if (ModalRoute.of(context)?.isCurrent != true) return false;
+    if (_selecting) {
+      setState(() => _selection.clear());
+      return true;
+    }
+    if (_attachOpen) {
+      setState(() => _attachOpen = false);
+      return true;
+    }
+    if (widget.embedded && widget.onClose != null) {
+      widget.onClose!();
+      return true;
+    }
+    return false;
   }
 
   void _showAttachSheet() {
@@ -906,9 +1039,8 @@ class _ChatPageState extends State<ChatPage> {
 
   void _copyMessage(Message m) {
     Clipboard.setData(ClipboardData(text: m.text));
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
   }
 
   void _copySelection() {
@@ -920,9 +1052,8 @@ class _ChatPageState extends State<ChatPage> {
         .join('\n');
     if (texts.isNotEmpty) {
       Clipboard.setData(ClipboardData(text: texts));
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
     }
     setState(() => _selection.clear());
   }
@@ -934,9 +1065,8 @@ class _ChatPageState extends State<ChatPage> {
         ? await widget.engine.deleteGroupMessages(_convKey, ids)
         : await widget.engine.deleteMessages(_convKey, ids);
     if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('已在双端删除 ${ids.length} 条消息')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已在双端删除 ${ids.length} 条消息')));
     }
   }
 
@@ -1137,24 +1267,32 @@ class _ChatPageState extends State<ChatPage> {
           child: Column(
             children: [
               Expanded(
-                child: _messages.isEmpty
-                    ? _emptyState()
-                    : GestureDetector(
-                        onTap: () => setState(() {}),
-                        behavior: HitTestBehavior.translucent,
-                        child: ListView.builder(
-                          controller: _scroll,
-                          padding: const EdgeInsets.fromLTRB(
-                            GlassSpace.md,
-                            GlassSpace.sm,
-                            GlassSpace.md,
-                            4,
-                          ),
-                          itemCount: _messages.length,
-                          itemBuilder: (ctx, i) =>
-                              _buildItem(ctx, i, myId, engine),
-                        ),
-                      ),
+                // 量出聊天列实际宽存字段,气泡最大宽按列宽算(见
+                // _bubbleMaxWidth);窗口/栏宽变化时 LayoutBuilder
+                // 重建,列表项随之用新列宽重排。
+                child: LayoutBuilder(
+                  builder: (ctx, constraints) {
+                    _columnWidth = constraints.maxWidth;
+                    return _messages.isEmpty
+                        ? _emptyState()
+                        : GestureDetector(
+                            onTap: () => setState(() {}),
+                            behavior: HitTestBehavior.translucent,
+                            child: ListView.builder(
+                              controller: _scroll,
+                              padding: const EdgeInsets.fromLTRB(
+                                GlassSpace.md,
+                                GlassSpace.sm,
+                                GlassSpace.md,
+                                4,
+                              ),
+                              itemCount: _messages.length,
+                              itemBuilder: (ctx, i) =>
+                                  _buildItem(ctx, i, myId, engine),
+                            ),
+                          );
+                  },
+                ),
               ),
               // 墓碑会话(对端已解绑):不显示输入栏,给"删除会话"提示条。
               SafeArea(
@@ -1185,6 +1323,31 @@ class _ChatPageState extends State<ChatPage> {
         child: page,
       ),
     );
+    // Esc 分层退出(多选→附件面板→关嵌入面板)。用 Focus onKeyEvent
+    // 而非 CallbackShortcuts:无可退层时返回 ignored 不吞事件;弹窗
+    // 在上层路由时焦点不在本页子树,天然不触发,_handleEscape 里
+    // 再用 ModalRoute.isCurrent 兜底。
+    final withShortcuts = Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (node, event) {
+        if (event is! KeyDownEvent ||
+            event.logicalKey != LogicalKeyboardKey.escape) {
+          return KeyEventResult.ignored;
+        }
+        final keyboard = HardwareKeyboard.instance;
+        if (keyboard.isShiftPressed ||
+            keyboard.isControlPressed ||
+            keyboard.isAltPressed ||
+            keyboard.isMetaPressed) {
+          return KeyEventResult.ignored;
+        }
+        return _handleEscape()
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      },
+      child: withPaste,
+    );
     // 桌面:拖拽文件进窗口直接发送。
     return DropTarget(
       onDragDone: (details) {
@@ -1197,7 +1360,7 @@ class _ChatPageState extends State<ChatPage> {
       onDragUpdated: (_) {},
       child: Stack(
         children: [
-          withPaste,
+          withShortcuts,
           if (_dragOver)
             Positioned.fill(
               child: IgnorePointer(
@@ -1300,21 +1463,28 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
       actions: [
-        // 语音/视频通话(仅 1:1,任意已连接通道可用)。
-        if (_online && !_isGroup) ...[
+        // 语音/视频通话(仅 1:1):常驻渲染,离线置灰而非消失,避免
+        // 在线状态翻转时顶栏布局跳变;离线点击给 toast 说明。
+        if (!_isGroup) ...[
           GlassIconButton(
             icon: Icons.call_outlined,
-            tooltip: L10n.t('chat.audioCall'),
+            tooltip: _online
+                ? L10n.t('chat.audioCall')
+                : '${L10n.t('chat.audioCall')}(对方离线)',
             size: 40,
             iconSize: 20,
-            onPressed: () => _startCall(video: false),
+            color: _online ? null : p.textMuted,
+            onPressed: () => _callPressed(video: false),
           ),
           GlassIconButton(
             icon: Icons.videocam_outlined,
-            tooltip: L10n.t('chat.videoCall'),
+            tooltip: _online
+                ? L10n.t('chat.videoCall')
+                : '${L10n.t('chat.videoCall')}(对方离线)',
             size: 40,
             iconSize: 20,
-            onPressed: () => _startCall(video: true),
+            color: _online ? null : p.textMuted,
+            onPressed: () => _callPressed(video: true),
           ),
         ],
         // 远程设备(WebRTC 配对,无局域网地址)且离线:提供重连入口。
@@ -1610,7 +1780,11 @@ class _ChatPageState extends State<ChatPage> {
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.sizeOf(ctx).width * 0.7,
+            maxWidth: _bubbleMaxWidth(
+              _columnWidth > 0 ? _columnWidth : MediaQuery.sizeOf(ctx).width,
+              0.7,
+              560,
+            ),
           ),
           child: Text(
             m.text,
@@ -1641,6 +1815,7 @@ class _ChatPageState extends State<ChatPage> {
     final bubble = _MessageBubble(
       message: m,
       mine: mine,
+      columnWidth: _columnWidth,
       showSender: !grouped,
       senderName: _isGroup && !mine
           ? (engine.peerById(m.senderId)?.deviceName ?? '群成员')
@@ -1720,9 +1895,8 @@ class _ChatPageState extends State<ChatPage> {
                 child: Text(
                   '录音中 ${(_recordMs / 1000).toStringAsFixed(1)}s',
                   maxLines: 1,
-                  style: GlassText.body(
-                    p,
-                  ).copyWith(fontWeight: FontWeight.w600, color: p.critical),
+                  style: GlassText.body(p)
+                      .copyWith(fontWeight: FontWeight.w600, color: p.critical),
                 ),
               ),
             ),
@@ -1779,33 +1953,58 @@ class _ChatPageState extends State<ChatPage> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: TextField(
-                    controller: _input,
-                    minLines: 1,
-                    maxLines: 5,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: GlassText.body(p),
-                    decoration: InputDecoration(
-                      hintText: L10n.t('chat.inputHint'),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      filled: false,
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 2,
-                        vertical: 8,
-                      ),
-                      hintStyle: GlassText.body(p).copyWith(color: p.textMuted),
-                    ),
-                    // 桌面右键菜单只留"粘贴"(走统一入口:图/文件/文本)。
-                    contextMenuBuilder: _isDesktopPlatform
-                        ? (ctx, editable) => _pasteContextMenu(ctx, editable)
-                        : null,
-                    onTap: () {
-                      if (_attachOpen) setState(() => _attachOpen = false);
+                  // Enter 发送、Shift+Enter 换行:SingleActivator 默认
+                  // 要求修饰键全部释放,Shift+Enter 不匹配、自然换行。
+                  // 只绑硬件键盘事件,移动软键盘 Enter 仍是换行;
+                  // 外接键盘同样受益。IME 组合态(拼音选词)的 Enter
+                  // 不发送,交给输入法确认。
+                  child: CallbackShortcuts(
+                    bindings: {
+                      const SingleActivator(
+                        LogicalKeyboardKey.enter,
+                        includeRepeats: false,
+                      ): _sendOnEnter,
+                      const SingleActivator(
+                        LogicalKeyboardKey.numpadEnter,
+                        includeRepeats: false,
+                      ): _sendOnEnter,
                     },
-                    onSubmitted: (_) => _sendText(),
+                    child: TextField(
+                      controller: _input,
+                      focusNode: _inputFocus,
+                      // 嵌入式切会话按 key 重建即聚焦;隐藏保活时不抢焦点。
+                      autofocus: widget.embedded && widget.visible,
+                      minLines: 1,
+                      maxLines: 5,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: GlassText.body(p),
+                      decoration: InputDecoration(
+                        hintText: widget.embedded
+                            ? 'Enter 发送，Shift+Enter 换行'
+                            : L10n.t('chat.inputHint'),
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        filled: false,
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 2,
+                          vertical: 8,
+                        ),
+                        hintStyle: GlassText.body(p)
+                            .copyWith(color: p.textMuted),
+                      ),
+                      // 桌面右键:系统菜单项,粘贴走统一入口(图/文件/文本)。
+                      contextMenuBuilder: _isDesktopPlatform
+                          ? (ctx, editable) => _pasteContextMenu(ctx, editable)
+                          : null,
+                      onTap: () {
+                        if (_attachOpen) {
+                          setState(() => _attachOpen = false);
+                        }
+                      },
+                      onSubmitted: (_) => _sendText(),
+                    ),
                   ),
                 ),
               ),
@@ -1819,28 +2018,37 @@ class _ChatPageState extends State<ChatPage> {
                 onPressed: _toggleRecord,
               ),
               const SizedBox(width: 2),
-              // 发送:圆形渐变按钮。
-              GestureDetector(
-                onTap: _sendText,
-                child: Container(
-                  width: 40,
-                  height: 40,
-                  margin: const EdgeInsets.only(bottom: 1),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: p.accentGradient,
-                    boxShadow: [
-                      BoxShadow(
-                        color: p.accent.withValues(alpha: 0.30),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    Icons.arrow_upward_rounded,
-                    color: p.onAccent,
-                    size: 20,
+              // 发送:圆形渐变按钮;空输入置灰且不可点。
+              MouseRegion(
+                cursor: _hasText
+                    ? SystemMouseCursors.click
+                    : SystemMouseCursors.basic,
+                child: GestureDetector(
+                  onTap: _hasText ? _sendText : null,
+                  child: AnimatedContainer(
+                    duration: GlassMotion.tint,
+                    width: 40,
+                    height: 40,
+                    margin: const EdgeInsets.only(bottom: 1),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: _hasText ? p.accentGradient : null,
+                      color: _hasText ? null : p.fieldFill,
+                      boxShadow: _hasText
+                          ? [
+                              BoxShadow(
+                                color: p.accent.withValues(alpha: 0.30),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: Icon(
+                      Icons.arrow_upward_rounded,
+                      color: _hasText ? p.onAccent : p.textMuted,
+                      size: 20,
+                    ),
                   ),
                 ),
               ),
@@ -2289,10 +2497,19 @@ class _TimeDivider extends StatelessWidget {
 // 消息气泡
 // ---------------------------------------------------------------------------
 
+/// 气泡最大宽:按聊天列宽的 [fraction] 算、封顶 [cap],下限 220
+/// 但不超过列宽本身(窄列时气泡不溢出)。列宽未知(<=0)时退回封顶值,
+/// 调用方应优先传实测列宽,整窗宽只作兜底。
+double _bubbleMaxWidth(double columnWidth, double fraction, double cap) {
+  if (columnWidth <= 0) return cap;
+  return min(columnWidth, max(min(columnWidth * fraction, cap), 220.0));
+}
+
 class _MessageBubble extends StatelessWidget {
   const _MessageBubble({
     required this.message,
     required this.mine,
+    this.columnWidth = 0,
     required this.progress,
     required this.selected,
     this.highlighted = false,
@@ -2310,6 +2527,9 @@ class _MessageBubble extends StatelessWidget {
 
   final Message message;
   final bool mine;
+
+  /// 聊天列实测宽度(父级 LayoutBuilder 量出);0 时退回整窗宽。
+  final double columnWidth;
   final String? senderName; // 群消息:发送者名(自己为 null)
   final bool showSender; // 分组中隐藏发送者名(头像仍显示)
   final IconData avatarIcon;
@@ -2329,6 +2549,10 @@ class _MessageBubble extends StatelessWidget {
 
   /// 解密 future(父 State 按 msgId 缓存,防 build 中反复创建闪 spinner)。
   final Future<String>? plainFuture;
+
+  /// 有效列宽:优先父级实测值,未量到时退回整窗宽(旧行为)。
+  double _column(BuildContext context) =>
+      columnWidth > 0 ? columnWidth : MediaQuery.sizeOf(context).width;
 
   @override
   Widget build(BuildContext context) {
@@ -2517,7 +2741,7 @@ class _MessageBubble extends StatelessWidget {
     final on = p.onAccent;
     return Container(
       constraints: BoxConstraints(
-        maxWidth: (MediaQuery.sizeOf(context).width * 0.72).clamp(220.0, 560.0),
+        maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
       decoration: BoxDecoration(
@@ -2635,7 +2859,7 @@ class _MessageBubble extends StatelessWidget {
     return Container(
       constraints: BoxConstraints(
         // 紧凑上限:大屏也不过分放大,避免盖住悬浮工具条。
-        maxWidth: (MediaQuery.of(context).size.width * 0.5).clamp(220.0, 380.0),
+        maxWidth: _bubbleMaxWidth(_column(context), 0.5, 380),
         maxHeight: 280,
       ),
       child: Column(
@@ -2708,7 +2932,7 @@ class _MessageBubble extends StatelessWidget {
     final fgDim = mine ? on.withValues(alpha: 0.78) : p.textMuted;
     return Container(
       constraints: BoxConstraints(
-        maxWidth: (MediaQuery.sizeOf(context).width * 0.72).clamp(220.0, 560.0),
+        maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
       ),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -2737,9 +2961,8 @@ class _MessageBubble extends StatelessWidget {
                     Text(
                       message.fileName ?? '文件',
                       overflow: TextOverflow.ellipsis,
-                      style: GlassText.body(
-                        p,
-                      ).copyWith(fontWeight: FontWeight.w500, color: fg),
+                      style: GlassText.body(p)
+                          .copyWith(fontWeight: FontWeight.w500, color: fg),
                     ),
                     Text(
                       _fileSizeText(message.fileSize),
@@ -2890,9 +3113,8 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
       // vault .llenc，必须继续走原有 plaintextPathFor，不能搬移密文。
       if (widget.message.senderId == engine.identity.deviceId) {
         final storedPath = widget.message.filePath;
-        final persistentPath = await VoiceMessageFiles(
-          engine.dataDir,
-        ).resolveOutgoingPath(storedPath);
+        final persistentPath = await VoiceMessageFiles(engine.dataDir)
+            .resolveOutgoingPath(storedPath);
         if (persistentPath == null) return;
         if (persistentPath != storedPath) {
           // file_path 是本端簿记、不参与同步；同时修正 DB，重启后的
