@@ -1886,9 +1886,13 @@ class _ChatPageState extends State<ChatPage> {
     // 搜索定位锚点:GlobalKey 只挂在目标 item 内层,根 widget 仍用
     // ValueKey(msgId) 保身份,高亮熄灭后语音播放状态不重置。
     children.add(
-      m.msgId == _highlightTargetId
-          ? KeyedSubtree(key: _highlightKey, child: bubble)
-          : bubble,
+      _BubbleIn(
+        msgId: m.msgId,
+        mine: mine,
+        child: m.msgId == _highlightTargetId
+            ? KeyedSubtree(key: _highlightKey, child: bubble)
+            : bubble,
+      ),
     );
     // item 根 key 按 msgId:分页 prepend/删消息时 State 跟随消息,
     // 语音播放进度等不串到相邻消息。
@@ -3415,6 +3419,77 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
         ],
+      ),
+    );
+  }
+}
+
+
+/// 气泡弹簧入场:每条消息只播一次(静态已见集,滚动回看不重播),
+/// 从发送侧下角缩放浮起,带轻微过冲。
+class _BubbleIn extends StatefulWidget {
+  const _BubbleIn({
+    required this.msgId,
+    required this.mine,
+    required this.child,
+  });
+
+  final String msgId;
+  final bool mine;
+  final Widget child;
+
+  static final _seen = <String>{};
+
+  @override
+  State<_BubbleIn> createState() => _BubbleInState();
+}
+
+class _BubbleInState extends State<_BubbleIn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 460),
+  );
+  late final bool _animate;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_BubbleIn._seen.length > 600) _BubbleIn._seen.clear();
+    _animate = _BubbleIn._seen.add(widget.msgId);
+    if (_animate) {
+      _c.forward();
+    } else {
+      _c.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_animate) return widget.child;
+    final anim = CurvedAnimation(
+      parent: _c,
+      curve: const Cubic(0.32, 1.35, 0.42, 1),
+    );
+    return FadeTransition(
+      opacity: CurvedAnimation(parent: _c, curve: Curves.easeOut),
+      child: ScaleTransition(
+        scale: Tween<double>(begin: 0.88, end: 1).animate(anim),
+        alignment:
+            widget.mine ? Alignment.bottomRight : Alignment.bottomLeft,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.08),
+            end: Offset.zero,
+          ).animate(anim),
+          child: widget.child,
+        ),
       ),
     );
   }

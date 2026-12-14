@@ -170,11 +170,18 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         autofocus: true,
         child: Scaffold(
           backgroundColor: p.canvas,
-          body: Row(
-            children: [
-              _iconRail(p),
-              Expanded(child: _tabBody(p)),
-            ],
+          body: GlassBackground(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _FloatIn(child: _iconRail(p)),
+                  const SizedBox(width: 12),
+                  Expanded(child: _tabBody(p)),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -193,11 +200,23 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       index: _tab,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: _paneWidth, child: _conversationPane(p)),
+            SizedBox(
+              width: _paneWidth,
+              child: _FloatIn(
+                delayMs: 60,
+                child: _panel(p, child: _conversationPane(p)),
+              ),
+            ),
             _dragHandle(p),
-            Expanded(child: _rightPane(p)),
-            if (_detailOpen && _activeKey != null) _detailDrawer(p),
+            Expanded(
+              child: _FloatIn(delayMs: 120, child: _panel(p, child: _rightPane(p))),
+            ),
+            if (_detailOpen && _activeKey != null) ...[
+              const SizedBox(width: 12),
+              _FloatIn(child: _panel(p, child: _detailDrawer(p))),
+            ],
           ],
         ),
         pane(
@@ -234,7 +253,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         onHorizontalDragUpdate: (d) => setState(() {
           _paneWidth = (_paneWidth + d.delta.dx).clamp(280.0, 420.0);
         }),
-        child: Container(width: 5, color: Colors.transparent),
+        child: Container(width: 12, color: Colors.transparent),
       ),
     );
   }
@@ -252,8 +271,14 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     return Container(
       width: 280,
       decoration: BoxDecoration(
-        color: p.cardTop,
-        border: Border(left: BorderSide(color: p.separator, width: 0.5)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Colors.white.withValues(alpha: p.isDark ? 0.08 : 0.48),
+            Colors.white.withValues(alpha: p.isDark ? 0.04 : 0.26),
+          ],
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -335,12 +360,27 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   /// 不再自带标题行——页内(embedded)自带标题,外壳重复一遍只会
   /// 层层叠标题;三页统一同一限宽,不再 860/760 两套标准。
   Widget _standalonePane(GlassPalette p, {required Widget child}) {
-    return ColoredBox(
-      color: p.canvas,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: child,
+    return _FloatIn(
+      delayMs: 60,
+      child: _panel(
+        p,
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.white.withValues(alpha: p.isDark ? 0.07 : 0.42),
+                Colors.white.withValues(alpha: p.isDark ? 0.03 : 0.22),
+              ],
+            ),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: child,
+            ),
+          ),
         ),
       ),
     );
@@ -468,10 +508,23 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            p.navRail,
-            Color.alphaBlend(p.accentAlt.withValues(alpha: 0.35), p.navRail),
+            p.navRail.withValues(alpha: 0.88),
+            Color.alphaBlend(p.accentAlt.withValues(alpha: 0.40), p.navRail)
+                .withValues(alpha: 0.88),
           ],
         ),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.20),
+          width: 0.9,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: p.navRail.withValues(alpha: 0.45),
+            blurRadius: 32,
+            offset: const Offset(0, 14),
+          ),
+        ],
       ),
       padding: const EdgeInsets.symmetric(vertical: 14),
       child: Column(
@@ -635,9 +688,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [p.gradientTop, p.canvas],
+          colors: [
+            Colors.white.withValues(alpha: p.isDark ? 0.07 : 0.42),
+            Colors.white.withValues(alpha: p.isDark ? 0.03 : 0.22),
+          ],
         ),
-        border: Border(right: BorderSide(color: p.separator, width: 0.5)),
       ),
       child: Column(
         children: [
@@ -675,10 +730,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             child: GestureDetector(
               onTap: _openSearch,
               child: Container(
-                height: 32,
+                height: 36,
                 decoration: BoxDecoration(
                   color: p.fieldFill,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: p.cardBorder, width: 0.8),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -692,7 +748,6 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               ),
             ),
           ),
-          Divider(height: 0.5, thickness: 0.5, color: p.separator),
           Expanded(
             child: entries.isEmpty
                 ? EmptyState(
@@ -785,14 +840,23 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           decoration: BoxDecoration(
             color: selected
                 ? p.selectedRow
-                : (hovered ? p.hoverRow : p.cardTop.withValues(alpha: 0.55)),
-            borderRadius: BorderRadius.circular(18),
+                : (hovered ? p.hoverRow : p.cardBottom),
+            borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: selected
-                  ? p.accent.withValues(alpha: 0.35)
+                  ? p.accent.withValues(alpha: 0.45)
                   : p.cardBorder,
               width: 0.8,
             ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: p.accent.withValues(alpha: 0.30),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             children: [
@@ -805,7 +869,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
                       color: p.chipFill,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(14),
                       image: img != null
                           ? DecorationImage(image: img, fit: BoxFit.cover)
                           : null,
@@ -1033,11 +1097,23 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
     }
     if (_activeKey == null) {
       // 空态直接坐在页面渐变上:整块白玻璃会让宽屏看起来发灰。
-      return const EmptyState(
+      return Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.white.withValues(alpha: p.isDark ? 0.07 : 0.42),
+              Colors.white.withValues(alpha: p.isDark ? 0.03 : 0.22),
+            ],
+          ),
+        ),
+        child: const EmptyState(
           icon: Icons.lock_outline_rounded,
           title: '端到端加密',
           message: '选择左侧会话开始聊天',
-        );
+        ),
+      );
     }
     final key = _activeKey!;
     final g = engine.groupById(key);
@@ -1046,7 +1122,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       // key:桌面三栏切换会话时同类型 widget 会复用旧 State
       // (标题 B、消息列表却是 A 的内容)——按会话 key 强制重建;
       // highlight 一并拼进 key,同会话再次搜索定位也能重建重滚。
-      return ColoredBox(color: p.chatCanvas, child: ChatPage(
+      return ChatPage(
             key: ValueKey('g:$key:${_highlightMsgId ?? ''}'),
             peer: peerForGroupChat(engine, g),
             engine: engine,
@@ -1058,12 +1134,11 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               _activeKey = null;
               _highlightMsgId = null;
             }),
-          ),
-      );
+          );
     }
     final peer = engine.peerById(key);
     if (peer != null) {
-      return ColoredBox(color: p.chatCanvas, child: ChatPage(
+      return ChatPage(
             key: ValueKey('p:$key:${_highlightMsgId ?? ''}'),
             peer: peer,
             engine: engine,
@@ -1074,8 +1149,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               _activeKey = null;
               _highlightMsgId = null;
             }),
-          ),
-      );
+          );
     }
     // PeerRemoved 通常会先把 _activeKey 置空；这里兜底保证旧状态或
     // 竞态下也不会重新打开一个已解绑会话。
@@ -1083,6 +1157,67 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       icon: Icons.link_off_outlined,
       title: '会话已关闭',
       message: '配对关系与本地聊天记录已清除',
+    );
+  }
+}
+
+/// visionOS 式悬浮玻璃面板:大圆角 + 高光描边 + 深柔影,浮在极光上。
+Widget _panel(GlassPalette p, {required Widget child}) {
+  return Container(
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(28),
+      boxShadow: [
+        BoxShadow(
+          color: p.cardShadowSoft,
+          blurRadius: 36,
+          offset: const Offset(0, 16),
+        ),
+      ],
+    ),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(28),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: p.cardBorder, width: 0.9),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// 面板入场:浮起 + 淡入(弹簧曲线),delay 做级联。
+class _FloatIn extends StatelessWidget {
+  const _FloatIn({required this.child, this.delayMs = 0});
+  final Widget child;
+  final int delayMs;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: Duration(milliseconds: 640 + delayMs),
+      curve: Interval(
+        delayMs / (640 + delayMs),
+        1,
+        curve: const Cubic(0.22, 1.2, 0.36, 1),
+      ),
+      builder: (context, t, child) => Opacity(
+        opacity: t.clamp(0.0, 1.0),
+        child: Transform.translate(
+          offset: Offset(0, 18 * (1 - t)),
+          child: child,
+        ),
+      ),
+      child: child,
     );
   }
 }
