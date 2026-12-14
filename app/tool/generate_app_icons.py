@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import math
 import platform
@@ -274,16 +276,41 @@ def make_preview(rounded: Image.Image) -> None:
     save_png(preview, BRANDING / "preview.png")
 
 
+def load_raster_master() -> Image.Image | None:
+    """新品牌母版:玻璃盾牌+气泡尾巴+锁孔(icon_master.b64,1024 方图)。
+    存在则优先于旧矢量绘制;母版以 base64 文本入库(二进制推送通道受限)。"""
+    path = BRANDING / "icon_master.b64"
+    if not path.exists():
+        return None
+    raw = base64.b64decode("".join(path.read_text(encoding="utf-8").split()))
+    return Image.open(io.BytesIO(raw)).convert("RGB").resize(
+        (MASTER_SIZE, MASTER_SIZE), RESAMPLE)
+
+
 def generate() -> None:
     BRANDING.mkdir(parents=True, exist_ok=True)
     (BRANDING / "littlelaw_icon.svg").write_text(build_svg(), encoding="utf-8", newline="\n")
 
-    background = render_background()
+    raster = load_raster_master()
     high_size = MASTER_SIZE * RENDER_SCALE
-    high_background = background.resize((high_size, high_size), Image.Resampling.BICUBIC)
-    high_overlay = render_overlay(high_size)
-    high_master = Image.alpha_composite(high_background, high_overlay)
-    high_rounded = rounded_image(high_master)
+    if raster is not None:
+        from PIL import ImageFilter
+        background = raster.filter(ImageFilter.GaussianBlur(60))
+        high_background = background.resize((high_size, high_size), Image.Resampling.BICUBIC)
+        high_master = raster.resize((high_size, high_size), RESAMPLE).convert("RGBA")
+        # 自适应前景:母版缩进安全区(72%)的圆角版,背景为母版重模糊。
+        inset = round(high_size * 0.14)
+        fg = rounded_image(high_master).resize(
+            (high_size - inset * 2, high_size - inset * 2), RESAMPLE)
+        high_overlay = Image.new("RGBA", (high_size, high_size), (0, 0, 0, 0))
+        high_overlay.alpha_composite(fg, (inset, inset))
+        high_rounded = rounded_image(high_master)
+    else:
+        background = render_background()
+        high_background = background.resize((high_size, high_size), Image.Resampling.BICUBIC)
+        high_overlay = render_overlay(high_size)
+        high_master = Image.alpha_composite(high_background, high_overlay)
+        high_rounded = rounded_image(high_master)
 
     master = high_master.resize((MASTER_SIZE, MASTER_SIZE), RESAMPLE).convert("RGB")
     rounded = high_rounded.resize((MASTER_SIZE, MASTER_SIZE), RESAMPLE)

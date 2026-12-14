@@ -27,6 +27,7 @@ import 'i18n.dart';
 import 'intro_page.dart';
 import 'message_notifications.dart';
 import 'messages_page.dart';
+import 'profile_setup.dart';
 import 'push_wake.dart';
 import 'quick_pair_page.dart';
 import 'remote_pair_page.dart';
@@ -58,6 +59,7 @@ Future<void> main(List<String> args) async {
   }
   await themeController.load();
   await glassEffects.load(); // 性能模式偏好
+  await ProfilePrefs.load(); // 个性签名/聊天壁纸
   await L10n.load(); // 语言设置(跟随系统/中文/English)
   runApp(const LittleLawApp());
 }
@@ -242,7 +244,10 @@ class _BootPageState extends State<BootPage> {
   Future<void> _maybeShowIntro() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (prefs.getBool('intro_done') == true) return;
+      if (prefs.getBool('intro_done') == true) {
+        await _maybeShowProfileSetup();
+        return;
+      }
       final ctx = navigatorKey.currentContext;
       if (ctx == null || !ctx.mounted) return;
       await Navigator.of(ctx).push(
@@ -252,6 +257,28 @@ class _BootPageState extends State<BootPage> {
       );
       // 真正看完/跳过之后才落标记:中途异常不会让引导永久消失。
       await prefs.setBool('intro_done', true);
+      await _maybeShowProfileSetup();
+    } catch (_) {}
+  }
+
+  /// 首次资料设置:选默认头像 + 昵称 + 签名。已设置过/跳过则不再弹;
+  /// 老用户(已有头像)直接标记完成,不打扰。
+  Future<void> _maybeShowProfileSetup() async {
+    try {
+      if (await ProfilePrefs.setupDone()) return;
+      final engine = _engine;
+      if (engine == null) return;
+      if (Avatars.imageOf(engine) != null) {
+        await ProfilePrefs.save(markDone: true);
+        return;
+      }
+      final ctx = navigatorKey.currentContext;
+      if (ctx == null || !ctx.mounted) return;
+      await Navigator.of(ctx).push(
+        MaterialPageRoute(
+          builder: (_) => ProfileSetupPage(engine: engine, firstRun: true),
+        ),
+      );
     } catch (_) {}
   }
 
@@ -1896,6 +1923,25 @@ class _ProfilePageState extends State<ProfilePage> {
               subtitle: '身份、外观与连接设置',
             ),
           _identityCard(engine),
+          const SectionHeader('个人资料'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.face_retouching_natural_outlined,
+                title: '默认头像包',
+                subtitle: '二次元头像 · 昵称 · 个性签名',
+                chevron: true,
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ProfileSetupPage(engine: engine),
+                    ),
+                  );
+                  if (mounted) setState(() {});
+                },
+              ),
+            ],
+          ),
           const SectionHeader('外观'),
           GlassGroup(
             children: [
