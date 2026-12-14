@@ -387,7 +387,7 @@ class GlassRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     final fg = danger ? p.critical : p.textPrimary;
-    final iconFg = danger ? p.critical : (iconColor ?? p.accent);
+    final iconFg = danger ? p.critical : (iconColor ?? p.textSecondary);
     final content = Row(
       children: [
         if (leading != null) ...[
@@ -399,7 +399,7 @@ class GlassRow extends StatelessWidget {
             height: 30,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: iconFg.withValues(alpha: 0.12),
+              color: p.chipFill,
               borderRadius: BorderRadius.circular(GlassRadius.iconBase),
             ),
             child: Icon(icon, size: 18, color: iconFg),
@@ -459,11 +459,11 @@ class GlassRow extends StatelessWidget {
         // hover/聚焦给低透明 accent 底,按下稍深;无水波纹保持不变。
         overlayColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.pressed)) {
-            return p.accentTint.withValues(alpha: p.isDark ? 0.30 : 0.22);
+            return p.selectedRow;
           }
           if (states.contains(WidgetState.hovered) ||
               states.contains(WidgetState.focused)) {
-            return p.accentTint.withValues(alpha: p.isDark ? 0.20 : 0.13);
+            return p.hoverRow;
           }
           return Colors.transparent;
         }),
@@ -1475,7 +1475,7 @@ class _GlassPopoverActionRow extends StatelessWidget {
                   height: 28,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: iconFg.withValues(alpha: 0.12),
+                    color: p.chipFill,
                     borderRadius: BorderRadius.circular(GlassRadius.iconBase),
                   ),
                   child: Icon(action.icon, size: 17, color: iconFg),
@@ -1889,6 +1889,7 @@ class GlassScaffold extends StatelessWidget {
     this.appBar,
     this.contentPadding = EdgeInsets.zero,
     this.paintBackground = true,
+    this.backgroundColor,
   });
 
   final Widget body;
@@ -1907,6 +1908,7 @@ class GlassScaffold extends StatelessWidget {
 
   /// false = 嵌入已有背景的容器(桌面右栏),不重复绘制背景/光斑。
   final bool paintBackground;
+  final Color? backgroundColor;
 
   @override
   Widget build(BuildContext context) {
@@ -1917,7 +1919,7 @@ class GlassScaffold extends StatelessWidget {
     // 额外加 kToolbarHeight,否则实际导航栏会被状态栏和内容重复让位,
     // 在 iOS 刘海/灵动岛机型上出现重叠。
     return Scaffold(
-      backgroundColor: paintBackground ? p.canvas : Colors.transparent,
+      backgroundColor: backgroundColor ?? (paintBackground ? p.canvas : Colors.transparent),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       extendBodyBehindAppBar: false,
       appBar:
