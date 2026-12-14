@@ -197,6 +197,9 @@ class SyncEngine extends pbg.SyncServiceBase {
       if (peer == null) return;
       try {
         _handleIncoming(peer, pb.Envelope.fromBuffer(mail.envelopeBytes));
+        // 应用成功才 ack 删除邮箱副本;抛错不 ack,靠服务器重投兜底
+        // (信封应用幂等,重复投递无害)。
+        mail.ack?.call();
       } catch (_) {}
     });
   }
@@ -613,6 +616,17 @@ class SyncEngine extends pbg.SyncServiceBase {
   void _applyGroupSync(String peerId, pb.GroupSync gs) {
     _advanceCursor(peerId, gs.opSeq);
     if (gs.groupId.isEmpty) return;
+    // 入向授权:群定义只能由成员(或我的自设备镜像)变更。
+    // 已有群以现有成员为准(解散/改名/换成员);新群要求发送者在
+    // member_ids 内。否则任一已配对设备可解散/篡改不属于它的群。
+    // 校验失败只丢弃业务,游标已推进并 ACK,防毒丸卡死后续 op。
+    final existingGroup = store.getGroup(gs.groupId);
+    final groupSyncAllowed =
+        store.isSelfDevice(peerId) ||
+        (existingGroup != null
+            ? existingGroup.memberIds.contains(peerId)
+            : gs.memberIds.contains(peerId));
+    if (!groupSyncAllowed) return;
     if (gs.dissolved) {
       // 解散:删除本地群与群消息。
       if (store.getGroup(gs.groupId) != null) {
@@ -847,6 +861,8 @@ class SyncEngine extends pbg.SyncServiceBase {
   void _applyReadReceipt(String peerId, pb.ReadReceipt rr) {
     _advanceCursor(peerId, rr.opSeq);
     if (rr.msgIds.isEmpty) return;
+    // 入向授权:reader 必须是信封发送者本人,或经我的自设备镜像转发。
+    if (rr.reader != peerId && !store.isSelfDevice(peerId)) return;
     final authors = <String>{
       identity.deviceId,
       ...store.selfPeers().map((s) => s.deviceId),
@@ -918,6 +934,11 @@ class SyncEngine extends pbg.SyncServiceBase {
   }) {
     _advanceCursor(peerId, ru.opSeq);
     if (ru.msgId.isEmpty || ru.deviceId.isEmpty) return;
+    // 入向授权:回应设备必须是信封发送者本人,或经我的自设备镜像
+    // 转发(local 为本机自设,deviceId 即本机,天然通过)。
+    if (!local && ru.deviceId != peerId && !store.isSelfDevice(peerId)) {
+      return;
+    }
     store.updateReaction(ru.msgId, ru.deviceId, ru.emoji);
     final convKey = ru.groupId.isNotEmpty
         ? ru.groupId
@@ -1155,12 +1176,7 @@ class SyncEngine extends pbg.SyncServiceBase {
     }
     switch (env.whichPayload()) {
       case pb.Envelope_Payload.hello:
-        // 对端告知"我已应用到你的 op 第 N 条":补发 (N, +∞) 并压缩。
-        final cursor = env.hello.appliedPeerSeq.toInt();
-        store.setPeerAppliedSeq(peerId, cursor);
-        store.compactOps(peerId, cursor);
-        _markDelivered(peerId, cursor);
-        _replayOps(peer, cursor);
+        _handleHello(peer, env.hello);
       case pb.Envelope_Payload.chat:
         _applyChat(peer, env.chat);
       case pb.Envelope_Payload.chatDeleted:
@@ -1170,10 +1186,7 @@ class SyncEngine extends pbg.SyncServiceBase {
       case pb.Envelope_Payload.fileCancel:
         _events.add(FileCancelled(peerId, env.fileCancel.fileId));
       case pb.Envelope_Payload.syncAck:
-        final cursor = env.syncAck.appliedPeerSeq.toInt();
-        store.setPeerAppliedSeq(peerId, cursor);
-        store.compactOps(peerId, cursor);
-        _markDelivered(peerId, cursor);
+        _applyPeerCursor(peerId, env.syncAck.appliedPeerSeq.toInt());
       case pb.Envelope_Payload.fileFetch:
         _events.add(
           FileFetchRequested(
@@ -1429,8 +1442,77 @@ class SyncEngine extends pbg.SyncServiceBase {
     }
   }
 
+  /// 处理对端 Hello:纪元校验 + 游标钳制 + 按游标重放我方 ops。
+  void _handleHello(Peer peer, pb.Hello hello) {
+    final peerId = peer.deviceId;
+    var cursor = hello.appliedPeerSeq.toInt();
+    final epoch = hello.epoch.toInt();
+    // epoch=0:旧版本对端,无纪元概念,旧行为不重置。
+    // epoch<0:非法值,同样忽略(随机纪元恒为正)。
+    if (epoch > 0) {
+      final stored = store.getPeer(peerId)?.peerEpoch ?? 0;
+      if (stored == 0) {
+        // 首次见到该对端的纪元(存量升级):只记录,不重置——
+        // 既有游标是真实同步进度,清零只会造成无谓全量重放。
+        store.setPeerEpoch(peerId, epoch);
+      } else if (stored != epoch) {
+        // 对端已重装/清库:其序号空间从 1 重新开始,我方旧游标
+        // (myAppliedSeq)会让新 op 全部被当作已应用而永不 ACK;
+        // 对端回报的 appliedPeerSeq 亦不可信(新库未应用我方任何
+        // op),按 0 处理并全量重放我方 ops。
+        store.setMyAppliedSeq(peerId, 0);
+        store.setPeerAppliedSeq(peerId, 0);
+        _appliedOps.remove(peerId);
+        store.setPeerEpoch(peerId, epoch);
+        cursor = 0;
+        // 回发我方 Hello(游标已清零):请对端从 0 重放它的新 ops,
+        // 否则它按我先前 Hello 的旧游标只补发尾部,新序号段丢失。
+        _push(peerId, buildHello(peerId));
+      }
+    }
+    final clamped = _applyPeerCursor(peerId, cursor);
+    _replayOps(peer, clamped);
+  }
+
+  /// 应用对端回报的游标(Hello/SyncAck 共用),返回钳制后的游标。
+  /// 越界游标(负数或超过我已发最大 seq)整体不采信:不记录、
+  /// 不压缩 ops、不标记送达——诚实对端不可能应用我未发出的 seq,
+  /// 采信超大游标等于让伪造/错位回报删光未确认 op 造成丢信。
+  /// 重放仍按钳制值进行(负数→全量重放,幂等无害)。
+  int _applyPeerCursor(String peerId, int cursor) {
+    final clamped = store.clampPeerCursor(peerId, cursor);
+    if (cursor >= 0 && cursor == clamped) {
+      store.setPeerAppliedSeq(peerId, cursor);
+      store.compactOps(peerId, cursor);
+      _markDelivered(peerId, cursor);
+    }
+    return clamped;
+  }
+
+  bool _isGroupMember(String groupId, String deviceId) =>
+      store.getGroup(groupId)?.memberIds.contains(deviceId) ?? false;
+
   void _applyChat(Peer peer, pb.ChatMessage chat) {
     final peerId = peer.deviceId;
+    // 入向授权(校验失败丢弃业务但推进游标+ACK,防毒丸卡死):
+    //  - convPeer 指向第三方会话 = 多设备镜像,只接受我的自设备转发;
+    //  - sender 冒充他人时,只接受自设备镜像,或群内成员经群成员
+    //    信封送达(群扇出/镜像的合法形态)。
+    // 否则任一已配对设备可伪造他人消息,或往任意会话注入消息。
+    final fromSelf = store.isSelfDevice(peerId);
+    final convPeerForged =
+        chat.convPeer.isNotEmpty && chat.convPeer != peerId && !fromSelf;
+    final senderForged =
+        chat.sender.isNotEmpty &&
+        chat.sender != peerId &&
+        !fromSelf &&
+        !(chat.groupId.isNotEmpty &&
+            _isGroupMember(chat.groupId, chat.sender) &&
+            _isGroupMember(chat.groupId, peerId));
+    if (convPeerForged || senderForged) {
+      _advanceCursor(peerId, chat.opSeq);
+      return;
+    }
     // 原作者:镜像/群消息显式携带,普通 1:1 即信封发送者。
     final senderId = chat.sender.isEmpty ? peerId : chat.sender;
 
@@ -1539,6 +1621,21 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   void _applyDelete(Peer peer, pb.ChatDeleted del) {
     final peerId = peer.deviceId;
+    // 入向授权(同 _applyChat:失败丢弃业务、推进游标):
+    //  - 群删除(含 clearAll)只接受群成员或我的自设备;
+    //  - convPeer 指向第三方会话的删除是镜像,只接受自设备。
+    // 否则任一已配对设备可清空/删除不属于它的群或会话。
+    final fromSelf = store.isSelfDevice(peerId);
+    final groupForged =
+        del.groupId.isNotEmpty &&
+        !fromSelf &&
+        !_isGroupMember(del.groupId, peerId);
+    final convPeerForged =
+        del.convPeer.isNotEmpty && del.convPeer != peerId && !fromSelf;
+    if (groupForged || convPeerForged) {
+      _advanceCursor(peerId, del.opSeq);
+      return;
+    }
     String convKey;
     if (del.groupId.isNotEmpty) {
       convKey = del.groupId;
@@ -1631,7 +1728,10 @@ class SyncEngine extends pbg.SyncServiceBase {
         peerId,
         pb.Envelope(
           id: const Uuid().v4(),
-          hello: pb.Hello(appliedPeerSeq: Int64(prefix)),
+          hello: pb.Hello(
+            appliedPeerSeq: Int64(prefix),
+            epoch: Int64(store.localEpoch),
+          ),
         ),
       );
     }
@@ -1662,7 +1762,10 @@ class SyncEngine extends pbg.SyncServiceBase {
     final peer = store.getPeer(peerId);
     return pb.Envelope(
       id: const Uuid().v4(),
-      hello: pb.Hello(appliedPeerSeq: Int64(peer?.myAppliedSeq ?? 0)),
+      hello: pb.Hello(
+        appliedPeerSeq: Int64(peer?.myAppliedSeq ?? 0),
+        epoch: Int64(store.localEpoch),
+      ),
     );
   }
 

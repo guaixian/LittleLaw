@@ -85,6 +85,13 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 信封式数据面单帧(WebRTC DataChannel 安全尺寸)。
   static const envelopeChunkSize = 64 * 1024;
 
+  /// 接收侧单帧上限:防恶意/畸形对端用巨帧撑爆内存。gRPC 发送侧
+  /// chunkSize 为 1MiB,留 4 倍余量;信封发送侧 64KiB,留 1 倍余量。
+  /// 累计字节另以消息声明的 fileSize 为准校验(见 _checkIncomingFrame),
+  /// 不设绝对大小上限——任意文件传输,大文件合法。
+  static const _maxGrpcFrameBytes = 4 * 1024 * 1024;
+  static const _maxEnvelopeFrameBytes = envelopeChunkSize * 2;
+
   /// 收到文件消息是否自动开始拉取(false 则由 UI 调 [receiveFile])。
   bool autoAcceptFiles;
 
@@ -111,8 +118,19 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 4MB:旧值 8 帧×64KB=512KB 在跨网/中继链路上严重限制吞吐
   /// (实测回环也只有 1.5MB/s);放大窗口让长 RTT 链路也能跑满。
   static const _ackWindowBytes = 4 * 1024 * 1024;
+
+  /// 供源状态键:(peerId, fileId)。群多成员同时拉同一文件时各供源
+  /// 循环独立,互不取代、ACK 不串话。peerId 为 UUID 不含 '|',拼接
+  /// 不可碰撞。
+  static String _serveKey(String peerId, String fileId) => '$peerId|$fileId';
   final _lastAck = <String, int>{};
   final _ackNotifiers = <String, Completer<void>>{};
+
+  /// 对端取消拉取的供源键集合(只停该 peer 的供源,不波及其他成员)。
+  final _serveCancelled = <String>{};
+
+  /// fileId → 当前拉取会话的来源 peer(信封数据帧来源校验用)。
+  final _receivingPeer = <String, String>{};
 
   StreamSubscription<EngineEvent>? _eventSub;
   Timer? _recoveryTimer;
@@ -124,16 +142,29 @@ class TransferManager extends pbg.TransferServiceBase {
       if (e is FileMessageArrived && autoAcceptFiles) {
         unawaited(receiveFile(e.peerId, e.message));
       } else if (e is FileCancelled) {
-        _cancelled.add(e.fileId);
+        // 只停对该 peer 的供源(群里一人取消不杀其他成员的拉取);
+        // 若本端正从该 peer 拉取同一文件,则同时取消本端接收。
+        final key = _serveKey(e.peerId, e.fileId);
+        _serveCancelled.add(key);
+        _ackNotifiers.remove(key)?.complete();
+        if (_receivingPeer[e.fileId] == e.peerId) {
+          _cancelled.add(e.fileId);
+        }
       } else if (e is FileFetchRequested) {
         unawaited(_serveEnvelopeFetch(e));
       } else if (e is FileDataReceived) {
-        _envelopeData[e.data.fileId]?.add(e.data);
+        // 来源校验:只接受当前拉取会话 peer 的帧,防群内其他成员
+        // (或迟到的旧源)注入错位数据污染 .part。
+        if (_receivingPeer[e.data.fileId] == e.peerId) {
+          _envelopeData[e.data.fileId]?.add(e.data);
+        }
       } else if (e is FileDataAcked) {
-        // 窗口背压:更新对端已落盘偏移,唤醒发送节奏等待。
-        final cur = _lastAck[e.fileId] ?? 0;
-        if (e.ackedOffset > cur) _lastAck[e.fileId] = e.ackedOffset;
-        _ackNotifiers.remove(e.fileId)?.complete();
+        // 窗口背压:更新该 peer 已落盘偏移,唤醒其供源节奏等待。
+        // (事件不带 attempt,同 peer 重试的迟到 ACK 靠单调递增吸收。)
+        final key = _serveKey(e.peerId, e.fileId);
+        final cur = _lastAck[key] ?? 0;
+        if (e.ackedOffset > cur) _lastAck[key] = e.ackedOffset;
+        _ackNotifiers.remove(key)?.complete();
       } else if (e is PeerStatusChanged && e.online && autoAcceptFiles) {
         // 重启后若发送者当时离线,启动扫描会跳过;上线时补一次续传。
         unawaited(
@@ -429,6 +460,55 @@ class TransferManager extends pbg.TransferServiceBase {
 
   Future<void> _doReceive(String peerId, Message msg) async {
     final fileId = msg.fileId!;
+    // 记录当前拉取来源:信封帧来源校验与 FileCancelled 归属判定用。
+    // 群多源逐源尝试时随 candidate 更新,旧源迟到帧随之被拒。
+    _receivingPeer[fileId] = peerId;
+    try {
+      await _doReceiveInner(peerId, msg);
+    } finally {
+      if (_receivingPeer[fileId] == peerId) _receivingPeer.remove(fileId);
+    }
+  }
+
+  /// 声明大小前置校验:负数或已有 .part 超过声明大小时,.part 永无
+  /// 成功可能(续传 offset>size),清除并标记失败,重试可干净重拉。
+  /// fileSize 为 null 表示零字节或旧端未声明,无从以声明为准,放行
+  /// (单帧上限仍兜底)。
+  Future<bool> _checkDeclaredSize(
+    Message msg,
+    String peerId,
+    File partFile,
+    int offset,
+  ) async {
+    final declared = msg.fileSize;
+    if (declared == null || (declared >= 0 && offset <= declared)) {
+      return true;
+    }
+    if (await partFile.exists()) await partFile.delete();
+    _fail(msg, peerId, '声明文件大小异常(size=$declared, offset=$offset),已清除 .part');
+    return false;
+  }
+
+  /// 入站帧校验:单帧上限 + 累计不超过声明大小。超限抛错中止,
+  /// 帧不落盘,.part 保留(不超过声明大小)可断点重试。
+  void _checkIncomingFrame({
+    required int frameBytes,
+    required int received,
+    required int? declared,
+    required int maxFrameBytes,
+  }) {
+    if (frameBytes > maxFrameBytes) {
+      throw StateError('单帧超限: $frameBytes > $maxFrameBytes');
+    }
+    if (declared != null && received + frameBytes > declared) {
+      throw StateError(
+        '接收字节超过声明大小: $received + $frameBytes > $declared',
+      );
+    }
+  }
+
+  Future<void> _doReceiveInner(String peerId, Message msg) async {
+    final fileId = msg.fileId!;
     if (_purgedFileIds.contains(fileId)) return;
     final peer = store.getPeer(peerId);
     if (peer == null) return;
@@ -443,6 +523,7 @@ class TransferManager extends pbg.TransferServiceBase {
     final finalPath = await _finalPathFor(msg);
     final partFile = File(partPath);
     var offset = await partFile.exists() ? await partFile.length() : 0;
+    if (!await _checkDeclaredSize(msg, peerId, partFile, offset)) return;
 
     store.updateFileState(msg.msgId, Message.fileStateTransferring);
 
@@ -481,6 +562,12 @@ class TransferManager extends pbg.TransferServiceBase {
           throw _TransferCancelled();
         }
         if (chunk.hasData()) {
+          _checkIncomingFrame(
+            frameBytes: chunk.data.length,
+            received: received,
+            declared: msg.fileSize,
+            maxFrameBytes: _maxGrpcFrameBytes,
+          );
           sink.add(chunk.data);
           received += chunk.data.length;
           _emit(
@@ -503,6 +590,18 @@ class TransferManager extends pbg.TransferServiceBase {
       sink = null;
       _attempts.remove(fileId);
 
+      // 截断校验:流提前结束且未收满声明大小不算成功(无 SHA 时
+      // 旧版会把半截文件当完成)。保留 .part,重试可断点续传。
+      final declared = msg.fileSize;
+      if (declared != null && received != declared) {
+        _fail(
+          msg,
+          peerId,
+          '接收字节数与声明不符: $received != $declared',
+          doneBytes: received,
+        );
+        return;
+      }
       // 整包校验(发送方在消息里宣告的 SHA-256)。
       final digest = await _sha256OfFile(partFile);
       final expected = msg.fileSha256;
@@ -596,6 +695,7 @@ class TransferManager extends pbg.TransferServiceBase {
     final finalPath = await _finalPathFor(msg);
     final partFile = File(partPath);
     final offset = await partFile.exists() ? await partFile.length() : 0;
+    if (!await _checkDeclaredSize(msg, peerId, partFile, offset)) return;
 
     store.updateFileState(msg.msgId, Message.fileStateTransferring);
     final dataStream = StreamController<pb.FileData>();
@@ -626,10 +726,19 @@ class TransferManager extends pbg.TransferServiceBase {
       )) {
         if (_cancelled.contains(fileId)) throw _TransferCancelled();
         // 旧 attempt 的迟到帧直接丢弃(重试竞态下交错必偏移错乱)。
+        // attempt==0 保留兼容:旧端不认识 attempt 字段,回复帧恒为 0,
+        // 拒绝会断新旧互通;其风险由来源 peer 校验+帧偏移连续+
+        // 声明大小上限兜底。
         if (frame.attempt != 0 && frame.attempt != myAttempt) continue;
         if (frame.offset.toInt() != received) {
           throw StateError('帧偏移错乱: 期望 $received, 收到 ${frame.offset}');
         }
+        _checkIncomingFrame(
+          frameBytes: frame.data.length,
+          received: received,
+          declared: msg.fileSize,
+          maxFrameBytes: _maxEnvelopeFrameBytes,
+        );
         sink.add(frame.data);
         received += frame.data.length;
         if (frame.last) gotLast = true;
@@ -658,7 +767,13 @@ class TransferManager extends pbg.TransferServiceBase {
             via: 'envelope',
           ),
         );
-        if (frame.last) break;
+        // 已收满声明大小即收尾,不必等 last 帧(发送侧漏标 last 时
+        // 不必干等 30s 超时;整包 SHA 仍做最终校验)。
+        final declared = msg.fileSize;
+        if (frame.last || (declared != null && received == declared)) {
+          gotLast = true;
+          break;
+        }
       }
       if (!gotLast) throw StateError('传输中断,未收到结束帧');
       await sink.flush();
@@ -666,6 +781,18 @@ class TransferManager extends pbg.TransferServiceBase {
       sink = null;
       _attempts.remove(fileId);
 
+      // 截断校验:last 帧提前到达但未收满声明大小不算成功
+      // (无 SHA 时旧版会把半截文件当完成)。保留 .part 可续传。
+      final declared = msg.fileSize;
+      if (declared != null && received != declared) {
+        _fail(
+          msg,
+          peerId,
+          '接收字节数与声明不符: $received != $declared',
+          doneBytes: received,
+        );
+        return;
+      }
       final digest = await _sha256OfFile(partFile);
       final expected = msg.fileSha256;
       if (expected != null && expected.isNotEmpty && digest != expected) {
@@ -690,25 +817,45 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 响应对端的信封式拉取请求(发送侧):按窗口(8 帧)节奏分帧发送,
   /// 带背压——慢链路不会撑爆缓冲;ACK 超时即中止(接收方可断点重试)。
   ///
-  /// 互斥:同一 fileId 新请求到达即终止旧循环(版本号自增,旧循环在
-  /// 下一个 await 点退出)——旧版两个循环并发向同一接收方发帧,
-  /// 接收侧帧偏移必然错乱。_ackNotifiers 不再覆盖:新请求先唤醒旧等待者。
+  /// 互斥:同一 (peerId, fileId) 新请求到达即终止其旧循环(版本号
+  /// 自增,旧循环在下一个 await 点退出)——两个循环并发向同一接收方
+  /// 发帧,接收侧帧偏移必然错乱。不同 peer 拉同一文件互不干扰
+  /// (群多成员并发拉取)。_ackNotifiers 不再覆盖:新请求先唤醒旧等待者。
   final _serveGen = <String, int>{};
 
+  /// 清理某供源键状态;仅当本循环仍是当前代次(未被同 peer 新请求
+  /// 取代)时才清,避免误删新循环的状态。
+  void _clearServeState(String key, int gen) {
+    if ((_serveGen[key] ?? gen) != gen) return;
+    _serveGen.remove(key);
+    _lastAck.remove(key);
+    _ackNotifiers.remove(key);
+    _serveCancelled.remove(key);
+  }
+
   Future<void> _serveEnvelopeFetch(FileFetchRequested req) async {
-    final gen = (_serveGen[req.fileId] ?? 0) + 1;
-    _serveGen[req.fileId] = gen;
+    final key = _serveKey(req.peerId, req.fileId);
+    final gen = (_serveGen[key] ?? 0) + 1;
+    _serveGen[key] = gen;
+    // 新拉取请求取代此前该 peer 的取消标记。
+    _serveCancelled.remove(key);
     // 唤醒旧循环的背压等待(它会在下个循环检查发现代次落后而退出)。
-    _ackNotifiers.remove(req.fileId)?.complete();
+    _ackNotifiers.remove(key)?.complete();
     // 负 offset 是畸形请求,钳到 0(接收方帧偏移校验会自行拒绝错位帧)。
     final startOffset = req.offset < 0 ? 0 : req.offset;
-    _lastAck[req.fileId] = startOffset;
+    _lastAck[key] = startOffset;
 
     final rawPath = _sendSources[req.fileId] ?? _findSentFile(req.fileId);
-    if (rawPath == null) return;
+    if (rawPath == null) {
+      _clearServeState(key, gen);
+      return;
+    }
     final path = await _plaintextFor(rawPath);
     final file = File(path);
-    if (!await file.exists()) return;
+    if (!await file.exists()) {
+      _clearServeState(key, gen);
+      return;
+    }
 
     var offset = startOffset;
     final total = await file.length();
@@ -718,14 +865,20 @@ class TransferManager extends pbg.TransferServiceBase {
     // offset>=total 时不 seek,走下方空 last 帧收尾(接收方已齐或
     // .part 超长,靠其整包校验判定),不死循环也不发错位数据。
     if (offset < total) await raf.setPosition(offset);
+    // 本供源循环是否应退出:被同 peer 新请求取代、该 peer 取消拉取,
+    // 或本端取消/解绑清除该文件。
+    bool shouldStop() =>
+        (_serveGen[key] ?? gen) != gen ||
+        _serveCancelled.contains(key) ||
+        _cancelled.contains(req.fileId) ||
+        _purgedFileIds.contains(req.fileId);
     try {
       while (offset < total) {
         // 背压:在途未确认字节达到窗口上限时等待 ACK。
-        while (offset - (_lastAck[req.fileId] ?? offset) >= _ackWindowBytes) {
-          if ((_serveGen[req.fileId] ?? gen) != gen) return; // 已被新请求取代
-          if (_cancelled.contains(req.fileId)) return;
+        while (offset - (_lastAck[key] ?? offset) >= _ackWindowBytes) {
+          if (shouldStop()) return;
           final notifier = Completer<void>();
-          _ackNotifiers[req.fileId] = notifier;
+          _ackNotifiers[key] = notifier;
           var timedOut = false;
           await notifier.future.timeout(
             const Duration(seconds: 30),
@@ -733,8 +886,7 @@ class TransferManager extends pbg.TransferServiceBase {
           );
           if (timedOut) return; // 对端停滞:中止(.part 保留,可续传)
         }
-        if ((_serveGen[req.fileId] ?? gen) != gen) return; // 已被新请求取代
-        if (_cancelled.contains(req.fileId)) return;
+        if (shouldStop()) return;
         final end = (offset + envelopeChunkSize > total)
             ? total
             : offset + envelopeChunkSize;
@@ -776,11 +928,7 @@ class TransferManager extends pbg.TransferServiceBase {
         );
       }
     } finally {
-      if ((_serveGen[req.fileId] ?? gen) == gen) {
-        _serveGen.remove(req.fileId);
-        _lastAck.remove(req.fileId);
-        _ackNotifiers.remove(req.fileId);
-      }
+      _clearServeState(key, gen);
       await raf.close();
     }
   }

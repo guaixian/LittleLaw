@@ -2901,9 +2901,11 @@ class FileData extends $pb.GeneratedMessage {
 class Hello extends $pb.GeneratedMessage {
   factory Hello({
     $fixnum.Int64? appliedPeerSeq,
+    $fixnum.Int64? epoch,
   }) {
     final result = Hello._();
     if (appliedPeerSeq != null) result.appliedPeerSeq = appliedPeerSeq;
+    if (epoch != null) result.epoch = epoch;
     return result;
   }
 
@@ -2921,6 +2923,7 @@ class Hello extends $pb.GeneratedMessage {
       package: const $pb.PackageName(_omitMessageNames ? '' : 'littlelaw.v1'),
       createEmptyInstance: Hello.$_createMessage)
     ..aInt64(1, _omitFieldNames ? '' : 'appliedPeerSeq')
+    ..aInt64(2, _omitFieldNames ? '' : 'epoch')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -2951,6 +2954,15 @@ class Hello extends $pb.GeneratedMessage {
   $core.bool hasAppliedPeerSeq() => $_has(0);
   @$pb.TagNumber(1)
   void clearAppliedPeerSeq() => $_clearField(1);
+
+  @$pb.TagNumber(2)
+  $fixnum.Int64 get epoch => $_getI64(1);
+  @$pb.TagNumber(2)
+  set epoch($fixnum.Int64 value) => $_setInt64(1, value);
+  @$pb.TagNumber(2)
+  $core.bool hasEpoch() => $_has(1);
+  @$pb.TagNumber(2)
+  void clearEpoch() => $_clearField(2);
 }
 
 /// 聊天消息。两端以 msg_id 为准各自落库,内容字节级一致。

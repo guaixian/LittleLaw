@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"regexp"
@@ -13,19 +14,20 @@ import (
 
 // 单个 WS 连接(未认证 → 已认证设备)。
 type Client struct {
-	hub      *Hub
-	mailbox  *Mailbox
-	push     *PushService
-	registry *Registry
-	conn     *websocket.Conn
-	send     chan []byte
-	done     chan struct{} // 关闭 = 本连接已被踢/废弃,禁止再发送
-	deviceID string
-	nonce    string
-	endpoint string
-	authed   bool
-	limiter  *Limiter
-	msgs     msgWindow // 每客户端消息窗口(防刷屏)
+	hub         *Hub
+	mailbox     *Mailbox
+	push        *PushService
+	registry    *Registry
+	conn        *websocket.Conn
+	send        chan []byte
+	done        chan struct{} // 关闭 = 本连接已被踢/废弃,禁止再发送
+	deviceID    string
+	nonce       string
+	endpoint    string
+	authed      bool
+	connectedAt time.Time // 连接建立时刻(未认证 deadline 从此起算)
+	limiter     *Limiter
+	msgs        msgWindow // 每客户端消息窗口(防刷屏)
 
 	closeOnce sync.Once
 }
@@ -36,8 +38,15 @@ const (
 	pingPeriod     = 45 * time.Second
 	maxMessageSize = 1 << 20 // 1 MiB
 	authTimeout    = 15 * time.Second
-	maxSubscribe   = 512     // 单连接订阅设备数上限
-	fetchPageSize  = 50      // 邮箱单次拉取上限(防一次返回整箱的内存放大)
+	maxSubscribe   = 512 // 单连接订阅设备数上限
+	fetchPageSize  = 50  // 邮箱单次拉取条数上限(防一次返回整箱的内存放大)
+	// fetchMaxBytes 邮箱单页字节上限:50 条 × 256KiB 单封上限时
+	// 一页可达 ~12.5MiB,限频窗口内序列化/带宽放大可观;2MiB
+	// 封顶一页成本,正常信封仅数 KB,50 条/页不受影响,超限
+	// 截断本页、ACK 后下一页续取。
+	fetchMaxBytes = 2 << 20
+	// maxSignalDataBytes 单条信令密文上限(与邮箱单封同量级)。
+	maxSignalDataBytes = 256 << 10
 )
 
 var deviceIDRe = regexp.MustCompile(`^[0-9a-zA-Z-]{1,64}$`)
@@ -48,14 +57,15 @@ var tokenRe = regexp.MustCompile(`^[\x21-\x7e]+$`)
 
 func newClient(h *Hub, mb *Mailbox, push *PushService, reg *Registry, conn *websocket.Conn, limiter *Limiter) *Client {
 	return &Client{
-		hub:      h,
-		mailbox:  mb,
-		push:     push,
-		registry: reg,
-		conn:     conn,
-		send:     make(chan []byte, 64),
-		done:     make(chan struct{}),
-		limiter:  limiter,
+		hub:         h,
+		mailbox:     mb,
+		push:        push,
+		registry:    reg,
+		conn:        conn,
+		send:        make(chan []byte, 64),
+		done:        make(chan struct{}),
+		limiter:     limiter,
+		connectedAt: time.Now(),
 	}
 }
 
@@ -106,8 +116,20 @@ func (c *Client) readPump() {
 	}
 
 	c.conn.SetReadLimit(maxMessageSize)
-	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
+	// 未认证 deadline 从连接建立起算:authTimeout 内必须完成 hello。
+	// 旧版初始 deadline 是 pongWait(60s)且 pong 可续期,未认证连接
+	// 只需回应 ping 即可无限占用连接槽;authTimeout 还是在收到首帧
+	// 【之后】才设置,对慢速连接毫无约束。
+	connectedAt := c.connectedAt
+	if connectedAt.IsZero() {
+		connectedAt = time.Now()
+	}
+	_ = c.conn.SetReadDeadline(connectedAt.Add(authTimeout))
 	c.conn.SetPongHandler(func(string) error {
+		if !c.authed {
+			// 未认证阶段 pong 不续期(与读泵同 goroutine,无竞争)。
+			return nil
+		}
 		return c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
@@ -117,7 +139,6 @@ func (c *Client) readPump() {
 			return
 		}
 		if !c.authed {
-			_ = c.conn.SetReadDeadline(time.Now().Add(authTimeout))
 			if !c.handleHello(message) {
 				return
 			}
@@ -164,7 +185,15 @@ func (c *Client) handleHello(message []byte) bool {
 	// TOFU 登记:同一 deviceID 只能绑定首见指纹(防冒充/踢线/信箱窃取)。
 	if c.registry != nil {
 		if err := c.registry.Register(hello.DeviceID, hello.Fingerprint); err != nil {
-			c.sendJSON(ErrorFrame{Type: "error", Message: "identity conflict: " + err.Error()})
+			// 区分冲突与登记总量触顶,给客户端明确原因。
+			msg := "identity registration failed: " + err.Error()
+			switch {
+			case errors.Is(err, ErrIdentityConflict):
+				msg = "identity conflict: " + err.Error()
+			case errors.Is(err, ErrRegistryFull):
+				msg = "server identity registry is full (new devices cannot register)"
+			}
+			c.sendJSON(ErrorFrame{Type: "error", Message: msg})
 			return false
 		}
 	}
@@ -193,29 +222,55 @@ func (c *Client) handleFrame(message []byte) {
 	case "subscribe":
 		var sub SubscribeFrame
 		if json.Unmarshal(message, &sub) == nil {
-			if len(sub.IDs) > maxSubscribe {
-				sub.IDs = sub.IDs[:maxSubscribe]
+			// 先过滤非法 ID 再截断到上限:非法 ID 不进订阅表
+			// (hub 内还会再过滤一遍,纵深防御)。
+			ids := sub.IDs[:0]
+			for _, id := range sub.IDs {
+				if deviceIDRe.MatchString(id) {
+					ids = append(ids, id)
+				}
 			}
-			c.hub.subscribe(c, sub.IDs)
+			if len(ids) > maxSubscribe {
+				ids = ids[:maxSubscribe]
+			}
+			c.hub.subscribe(c, ids)
 		}
 	case "signal":
 		var sig SignalFromClientFrame
-		if json.Unmarshal(message, &sig) == nil && sig.To != "" && len(sig.Data) <= 256<<10 {
-			if !c.hub.forwardTo(sig.To, SignalToClientFrame{
+		if json.Unmarshal(message, &sig) == nil {
+			switch {
+			case !deviceIDRe.MatchString(sig.To):
+				c.sendJSON(ErrorFrame{Type: "error", Message: "invalid recipient deviceId"})
+			case len(sig.Data) > maxSignalDataBytes:
+				// 超限明确回 error,旧版静默丢弃,发送方无从知晓。
+				c.sendJSON(ErrorFrame{Type: "error", Message: "signal too large"})
+			case !c.hub.forwardTo(sig.To, SignalToClientFrame{
 				Type: "signal", From: c.deviceID, Data: sig.Data,
-			}) {
+			}):
 				c.sendJSON(ErrorFrame{Type: "error", Message: "peer offline"})
 			}
 		}
 	case "mailbox_push":
 		var push MailboxPushFrame
-		if json.Unmarshal(message, &push) == nil && push.To != "" {
+		if json.Unmarshal(message, &push) == nil {
+			if !deviceIDRe.MatchString(push.To) {
+				// 非法收件人不建桶、不进库。
+				c.sendJSON(ErrorFrame{Type: "error", Message: "invalid recipient deviceId"})
+				return
+			}
 			id, err := c.mailbox.Push(push.To, c.deviceID, push.Data)
 			switch {
-			case err == ErrBoxFull:
+			case errors.Is(err, ErrInvalidRecipient):
+				c.sendJSON(ErrorFrame{Type: "error", Message: "invalid recipient deviceId"})
+			case errors.Is(err, ErrMessageTooLarge):
+				c.sendJSON(ErrorFrame{Type: "error", Message: "message too large"})
+			case errors.Is(err, ErrBoxFull):
 				c.sendJSON(ErrorFrame{Type: "error",
 					Message: "mailbox of " + push.To + " is full (recipient must come online)"})
-			case err == ErrTotalFull:
+			case errors.Is(err, ErrTooManyBuckets):
+				c.sendJSON(ErrorFrame{Type: "error",
+					Message: "server mailbox recipient limit reached (cannot create new mailbox)"})
+			case errors.Is(err, ErrTotalFull):
 				c.sendJSON(ErrorFrame{Type: "error", Message: "server mailbox storage is full"})
 			case err != nil:
 				log.Printf("mailbox push: %v", err)
@@ -246,10 +301,10 @@ func (c *Client) handleFrame(message []byte) {
 			}
 		}
 	case "mailbox_fetch":
-		// 分页:每次最多 fetchPageSize 封(旧版一次整箱 ≤500 封/16MiB,
-		// 限频窗口内可达数百 MB/s 的序列化+GC 放大)。客户端 ACK 后
-		// 下一次轮询自然拿到下一页。
-		items, err := c.mailbox.Fetch(c.deviceID, fetchPageSize)
+		// 分页:每次最多 fetchPageSize 封且本页 ≤fetchMaxBytes 字节
+		// (旧版一次整箱 ≤500 封/16MiB,限频窗口内可达数百 MB/s 的
+		// 序列化+GC 放大)。客户端 ACK 后下一次轮询自然拿到下一页。
+		items, err := c.mailbox.Fetch(c.deviceID, fetchPageSize, fetchMaxBytes)
 		if err != nil {
 			log.Printf("mailbox fetch: %v", err)
 			return
