@@ -1,7 +1,8 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+    show defaultTargetPlatform, kDebugMode, kIsWeb, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
@@ -18,31 +19,78 @@ import '../theme/glass_tokens.dart';
 ///  * 不使用水波纹;按压只做 0.985 缩放 + 触感反馈。
 /// ---------------------------------------------------------------------------
 
-/// 页面背景:氛围 mesh——皮肤微染暖纸渐变 + 三团低饱和光晕,
-/// 给玻璃功能层提供可折射的内容,又不像纯白那样寡淡。
-/// 光晕静态绘制(无动画定时器),滚动性能不受影响。
-class GlassBackground extends StatelessWidget {
+/// 页面背景:极光(aurora)——冷调蓝紫青渐变 + 四团光晕缓慢漂移,
+/// 玻璃卡浮在其上透出色彩。漂移周期 28s、幅度小,不抢内容;
+/// 降低特效/测试环境下静止(测试环境静止避免 pumpAndSettle 永不收敛)。
+class GlassBackground extends StatefulWidget {
   const GlassBackground({super.key, this.child, this.repaint = true});
 
   final Widget? child;
   final bool repaint;
 
   @override
+  State<GlassBackground> createState() => _GlassBackgroundState();
+}
+
+class _GlassBackgroundState extends State<GlassBackground>
+    with SingleTickerProviderStateMixin {
+  // debug(含 widget test)下静止:无限漂移动画会让 pumpAndSettle
+  // 永不收敛;profile/release 正常流动。
+  static const _animate = !kDebugMode;
+  late final AnimationController _drift = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 28),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduced = GlassEffectsScope.reducedOf(context) ||
+        MediaQuery.disableAnimationsOf(context);
+    if (reduced || !_animate) {
+      _drift.stop();
+    } else if (!_drift.isAnimating) {
+      _drift.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _drift.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     Widget bg = DecoratedBox(
       decoration: BoxDecoration(gradient: p.backgroundGradient),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          _blob(p.blobBlue, const Alignment(-1.15, -0.95), 0.95),
-          _blob(p.blobPurple, const Alignment(1.2, -0.55), 0.85),
-          _blob(p.blobPink, const Alignment(0.55, 1.2), 0.9),
-          ?child,
-        ],
+      child: AnimatedBuilder(
+        animation: _drift,
+        builder: (context, child) {
+          final t = _drift.value * math.pi * 2;
+          Alignment drift(double x, double y, double phase, double amp) =>
+              Alignment(x + math.sin(t + phase) * amp,
+                  y + math.cos(t * 0.8 + phase) * amp);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              _blob(p.blobBlue, drift(-1.05, -0.95, 0, 0.16), 0.92),
+              _blob(p.blobPurple, drift(1.15, -0.45, 2.1, 0.14), 0.82),
+              _blob(p.blobPink, drift(0.65, 1.15, 4.2, 0.15), 0.82),
+              _blob(
+                const Color(0xFF22D3EE).withValues(alpha: p.isDark ? 0.30 : 0.24),
+                drift(-0.85, 0.85, 1.2, 0.12),
+                0.8,
+              ),
+              ?child,
+            ],
+          );
+        },
+        child: widget.child,
       ),
     );
-    if (repaint) bg = RepaintBoundary(child: bg);
+    if (widget.repaint) bg = RepaintBoundary(child: bg);
     return bg;
   }
 
@@ -57,7 +105,7 @@ class GlassBackground extends StatelessWidget {
             shape: BoxShape.circle,
             gradient: RadialGradient(
               colors: [color, color.withValues(alpha: 0)],
-              stops: const [0, 1],
+              stops: const [0, 0.72],
             ),
           ),
         ),
@@ -198,6 +246,19 @@ class GlassContainer extends StatelessWidget {
                 )
               : null,
         ),
+        // 顶部镜面高光:玻璃的标志性反光带,上缘亮、下渐隐。
+        foregroundDecoration: BoxDecoration(
+          borderRadius: br,
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Colors.white.withValues(alpha: p.isDark ? 0.10 : 0.34),
+              Colors.white.withValues(alpha: 0),
+            ],
+            stops: const [0, 0.42],
+          ),
+        ),
         child: child,
       );
       if (useBlur && clip) {
@@ -216,8 +277,8 @@ class GlassContainer extends StatelessWidget {
         ? [
             BoxShadow(
               color: p.cardShadowSoft,
-              blurRadius: 16,
-              offset: const Offset(0, 4),
+              blurRadius: 28,
+              offset: const Offset(0, 10),
             ),
             BoxShadow(
               color: p.cardShadowTight,
@@ -1031,7 +1092,7 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
           color: dark
               ? Colors.black.withValues(alpha: 0.10)
               : Colors.white.withValues(alpha: 0.06),
-          border: Border(bottom: BorderSide(color: p.separator, width: 0.5)),
+          border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: p.isDark ? 0.12 : 0.5), width: 0.8)),
         ),
         child: Row(
           children: [
@@ -1195,8 +1256,24 @@ class GlassNavBar extends StatelessWidget {
                 height: 46,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: p.accentTint,
+                    gradient: LinearGradient(
+                      colors: [
+                        p.accent.withValues(alpha: 0.20),
+                        p.accentAlt.withValues(alpha: 0.20),
+                      ],
+                    ),
                     borderRadius: BorderRadius.circular(23),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.45),
+                      width: 0.8,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: p.accent.withValues(alpha: 0.28),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
                   ),
                 ),
               ),

@@ -183,13 +183,22 @@ class _ProfileHeader extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            gradient: p.accentGradient,
-            borderRadius: BorderRadius.circular(26),
+            gradient: p.heroGradient,
+            borderRadius: BorderRadius.circular(30),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.28),
+              width: 0.8,
+            ),
             boxShadow: [
               BoxShadow(
-                color: p.accent.withValues(alpha: 0.36),
-                blurRadius: 30,
-                offset: const Offset(0, 14),
+                color: p.accent.withValues(alpha: 0.42),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+              BoxShadow(
+                color: const Color(0xFF22D3EE).withValues(alpha: 0.22),
+                blurRadius: 28,
+                offset: const Offset(0, 6),
               ),
             ],
           ),
@@ -204,9 +213,17 @@ class _ProfileHeader extends StatelessWidget {
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
                       border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.85),
+                        color: Colors.white.withValues(alpha: 0.9),
                         width: 2.5,
                       ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFFE879F9)
+                              .withValues(alpha: 0.45),
+                          blurRadius: 18,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                       color: Colors.white.withValues(alpha: 0.22),
                       image: avatar != null
                           ? DecorationImage(image: avatar, fit: BoxFit.cover)
@@ -408,13 +425,14 @@ class _QuickActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    final items = <(IconData, String, VoidCallback?)>[
+    final items = <(IconData, String, VoidCallback?, Color)>[
       (
         Icons.qr_code_scanner_rounded,
         '扫码配对',
         () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => QuickPairPage(engine: engine)),
         ),
+        const Color(0xFF38BDF8),
       ),
       (
         Icons.group_add_outlined,
@@ -422,15 +440,18 @@ class _QuickActions extends StatelessWidget {
         () => Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => GroupCreatePage(engine: engine)),
         ),
+        const Color(0xFF9B5CFF),
       ),
-      (Icons.explore_outlined, '发现设备', onOpenDiscovery),
-      (Icons.people_outline_rounded, '联系人', onOpenContacts),
+      (Icons.explore_outlined, '发现设备', onOpenDiscovery,
+          const Color(0xFFEC4899)),
+      (Icons.people_outline_rounded, '联系人', onOpenContacts,
+          const Color(0xFF22C3A6)),
     ];
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 2),
       child: Row(
         children: [
-          for (final (icon, label, onTap) in items) ...[
+          for (final (icon, label, onTap, hue) in items) ...[
             Expanded(
               child: GestureDetector(
                 onTap: onTap,
@@ -438,7 +459,7 @@ class _QuickActions extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: 11),
                   decoration: BoxDecoration(
                     gradient: p.cardGradient,
-                    borderRadius: BorderRadius.circular(20),
+                    borderRadius: BorderRadius.circular(24),
                     border: Border.all(color: p.cardBorder, width: 0.8),
                     boxShadow: [
                       BoxShadow(
@@ -451,11 +472,32 @@ class _QuickActions extends StatelessWidget {
                   child: Column(
                     children: [
                       Container(
-                        width: 42,
-                        height: 42,
+                        width: 44,
+                        height: 44,
                         decoration: BoxDecoration(
-                          gradient: p.accentGradient,
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              hue.withValues(alpha: 0.92),
+                              Color.alphaBlend(
+                                  const Color(0xFF9B5CFF)
+                                      .withValues(alpha: 0.45),
+                                  hue),
+                            ],
+                          ),
                           shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.55),
+                            width: 0.8,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: hue.withValues(alpha: 0.42),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
+                            ),
+                          ],
                         ),
                         child: Icon(icon, color: Colors.white, size: 21),
                       ),

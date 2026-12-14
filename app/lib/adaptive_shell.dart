@@ -519,13 +519,17 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         margin: const EdgeInsets.fromLTRB(14, 14, 14, 4),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          gradient: p.accentGradient,
-          borderRadius: BorderRadius.circular(22),
+          gradient: p.heroGradient,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.28),
+            width: 0.8,
+          ),
           boxShadow: [
             BoxShadow(
-              color: p.accent.withValues(alpha: 0.34),
-              blurRadius: 24,
-              offset: const Offset(0, 10),
+              color: p.accent.withValues(alpha: 0.40),
+              blurRadius: 30,
+              offset: const Offset(0, 12),
             ),
           ],
         ),
