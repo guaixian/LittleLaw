@@ -1973,6 +1973,13 @@ class _ProfilePageState extends State<ProfilePage> {
                 ),
               ),
               GlassRow(
+                icon: Icons.wallpaper_rounded,
+                title: '聊天壁纸',
+                subtitle: ProfilePrefs.wallpaper?.name ?? '默认氛围底',
+                chevron: true,
+                onTap: _pickWallpaper,
+              ),
+              GlassRow(
                 icon: Icons.speed_rounded,
                 title: '降低视觉特效',
                 subtitle: '关闭实时模糊,旧设备更流畅',
@@ -2160,6 +2167,18 @@ class _ProfilePageState extends State<ProfilePage> {
                       style: GlassText.caption(p)
                           .copyWith(color: p.onAccent.withValues(alpha: 0.78)),
                     ),
+                    if (ProfilePrefs.signature.value.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        ProfilePrefs.signature.value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: GlassText.caption(p).copyWith(
+                          color: p.onAccent.withValues(alpha: 0.92),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2215,6 +2234,77 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _pickWallpaper() async {
+    final p = GlassPalette.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => GlassContainer(
+        margin: const EdgeInsets.all(16),
+        radius: 28,
+        blur: true,
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('聊天壁纸', style: GlassText.title3(p)),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                _wallTile(sheetContext, null, '默认'),
+                for (final w in wallpaperPack) _wallTile(sheetContext, w, w.name),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Widget _wallTile(BuildContext ctx, WallpaperChoice? w, String label) {
+    final p = GlassPalette.of(ctx);
+    final selected = ProfilePrefs.wallpaperId.value == w?.id;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () async {
+          await ProfilePrefs.setWallpaper(w?.id);
+          if (ctx.mounted) Navigator.of(ctx).pop();
+        },
+        child: Column(
+          children: [
+            Container(
+              height: 92,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(16),
+                gradient: w == null ? p.backgroundGradient : null,
+                image: w != null
+                    ? DecorationImage(image: w.image, fit: BoxFit.cover)
+                    : null,
+                border: Border.all(
+                  color: selected ? p.accent : p.cardBorder,
+                  width: selected ? 2.5 : 0.8,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: GlassText.caption2(p).copyWith(
+                color: selected ? p.accent : p.textSecondary,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

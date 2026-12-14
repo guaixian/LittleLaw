@@ -181,7 +181,7 @@ class _ProfileHeader extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             gradient: p.accentGradient,
             borderRadius: BorderRadius.circular(26),
@@ -320,7 +320,7 @@ class _OnlineStrip extends StatelessWidget {
       children: [
         const _SectionLabel('我的设备与好友'),
         SizedBox(
-          height: 92,
+          height: 86,
           child: ListView.separated(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -435,7 +435,7 @@ class _QuickActions extends StatelessWidget {
               child: GestureDetector(
                 onTap: onTap,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  padding: const EdgeInsets.symmetric(vertical: 11),
                   decoration: BoxDecoration(
                     gradient: p.cardGradient,
                     borderRadius: BorderRadius.circular(20),
@@ -515,7 +515,7 @@ class _SectionLabel extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 18, 24, 8),
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 6),
       child: Text(
         text,
         style: GlassText.caption(p).copyWith(

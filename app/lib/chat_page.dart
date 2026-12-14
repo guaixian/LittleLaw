@@ -12,6 +12,7 @@ import 'package:record/record.dart';
 
 import 'avatar.dart';
 import 'media_viewers.dart';
+import 'profile_setup.dart';
 import 'globals.dart';
 import 'call_page.dart';
 import 'forward_picker.dart';
@@ -81,6 +82,7 @@ class _ChatPageState extends State<ChatPage> {
   final _selection = <String>{};
   bool _online = false;
   bool _attachOpen = false; // 附件面板展开态(输入栏上方内联撑开)
+  bool _emojiOpen = false; // 表情面板展开态
   bool _dragOver = false; // 桌面拖拽文件悬停高亮
   bool _recording = false; // 语音录制中
   bool _recordStarting = false; // 录音启动中(权限/建文件/start 未完成)
@@ -1261,7 +1263,29 @@ class _ChatPageState extends State<ChatPage> {
       showBack: false,
       paintBackground: !widget.embedded,
       backgroundColor: p.chatCanvas,
-      body: Center(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 聊天壁纸(设置/菜单可选)+ 柔和罩层保证文字可读。
+          ValueListenableBuilder<String?>(
+            valueListenable: ProfilePrefs.wallpaperId,
+            builder: (context, _, _) {
+              final wall = ProfilePrefs.wallpaper;
+              if (wall == null) return const SizedBox.shrink();
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image(image: wall.image, fit: BoxFit.cover),
+                  ColoredBox(
+                    color: p.chatCanvas.withValues(
+                      alpha: p.isDark ? 0.55 : 0.42,
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+          Center(
         child: ConstrainedBox(
           // 宽屏下聊天列限宽居中,避免气泡被拉成超长横条。
           constraints: const BoxConstraints(maxWidth: 900),
@@ -1303,6 +1327,8 @@ class _ChatPageState extends State<ChatPage> {
             ],
           ),
         ),
+          ),
+        ],
       ),
     );
     // Ctrl+V:输入框内粘贴(PasteTextIntent 覆盖)与页面级快捷键都走同一入口
@@ -1990,6 +2016,17 @@ class _ChatPageState extends State<ChatPage> {
                   ),
                 ),
               ),
+              GlassIconButton(
+                tooltip: '表情',
+                icon: Icons.emoji_emotions_outlined,
+                size: 40,
+                iconSize: 22,
+                color: _emojiOpen ? p.accent : p.textSecondary,
+                onPressed: () => setState(() {
+                  _emojiOpen = !_emojiOpen;
+                  if (_emojiOpen) _attachOpen = false;
+                }),
+              ),
               // 麦克风:点击开始录音,再点完成发送。
               GlassIconButton(
                 tooltip: L10n.t('chat.voiceMsg'),
@@ -2014,7 +2051,17 @@ class _ChatPageState extends State<ChatPage> {
                     margin: const EdgeInsets.only(bottom: 1),
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: _hasText ? p.accent : p.fieldFill,
+                      gradient: _hasText ? p.accentGradient : null,
+                      color: _hasText ? null : p.fieldFill,
+                      boxShadow: _hasText
+                          ? [
+                              BoxShadow(
+                                color: p.accent.withValues(alpha: 0.38),
+                                blurRadius: 14,
+                                offset: const Offset(0, 5),
+                              ),
+                            ]
+                          : null,
                     ),
                     child: Icon(
                       Icons.arrow_upward_rounded,
@@ -2034,6 +2081,15 @@ class _ChatPageState extends State<ChatPage> {
                 ? CrossFadeState.showFirst
                 : CrossFadeState.showSecond,
             firstChild: _attachPanel(),
+            secondChild: const SizedBox.shrink(),
+          ),
+          AnimatedCrossFade(
+            duration: GlassMotion.sheet,
+            sizeCurve: Curves.easeOutCubic,
+            crossFadeState: _emojiOpen
+                ? CrossFadeState.showFirst
+                : CrossFadeState.showSecond,
+            firstChild: _emojiPanel(p),
             secondChild: const SizedBox.shrink(),
           ),
         ],
@@ -2066,6 +2122,39 @@ class _ChatPageState extends State<ChatPage> {
       radius: 26,
       blur: true,
       child: inputColumn,
+    );
+  }
+
+  static const _emojis = [
+    '😀', '😂', '🥰', '😍', '😎', '🤔', '😴', '🥳',
+    '👍', '👏', '🙏', '💪', '❤️', '🔥', '🎉', '✨',
+    '😢', '😭', '😡', '🤯', '👀', '🫡', '🤝', '💯',
+    '🐱', '🐶', '🌸', '🍰', '☕', '🎮', '📷', '🚀',
+  ];
+
+  Widget _emojiPanel(GlassPalette p) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+      child: GridView.count(
+        crossAxisCount: 8,
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        children: [
+          for (final e in _emojis)
+            GestureDetector(
+              onTap: () {
+                final text = _input.text + e;
+                _input.value = TextEditingValue(
+                  text: text,
+                  selection: TextSelection.collapsed(offset: text.length),
+                );
+              },
+              child: Center(
+                child: Text(e, style: const TextStyle(fontSize: 26)),
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2745,17 +2834,17 @@ class _MessageBubble extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
       decoration: BoxDecoration(
-        color: mine ? p.bubbleMine : p.bubbleTheirs,
+        gradient: mine ? p.accentGradient : p.cardGradient,
         border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
-        boxShadow: mine
-            ? null
-            : [
-                BoxShadow(
-                  color: p.cardShadowTight,
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
-                ),
-              ],
+        boxShadow: [
+          BoxShadow(
+            color: mine
+                ? p.accent.withValues(alpha: 0.30)
+                : p.cardShadowSoft,
+            blurRadius: mine ? 14 : 10,
+            offset: const Offset(0, 5),
+          ),
+        ],
         borderRadius: BorderRadius.only(
           topLeft: Radius.circular(mine ? 18 : 6),
           topRight: Radius.circular(mine ? 6 : 18),

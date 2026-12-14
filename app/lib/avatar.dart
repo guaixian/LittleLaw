@@ -90,6 +90,27 @@ class Avatars {
     }
   }
 
+  /// 任意图片字节转 PNG(默认头像包是 JPEG,落盘 me.png 统一 PNG,
+  /// 避免个别平台按扩展名解码失败)。
+  static Future<Uint8List?> toPng(Uint8List raw, {int size = 512}) async {
+    try {
+      final buf = await ui.ImmutableBuffer.fromUint8List(raw);
+      final desc = await ui.ImageDescriptor.encoded(buf);
+      final codec = await desc.instantiateCodec(
+        targetWidth: size,
+        targetHeight: size,
+      );
+      final frame = await codec.getNextFrame();
+      final data =
+          await frame.image.toByteData(format: ui.ImageByteFormat.png);
+      frame.image.dispose();
+      codec.dispose();
+      return data?.buffer.asUint8List();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 选图 → 方形裁剪(拖动/缩放,圆形预览)→ 返回 512×512 原图 PNG。
   /// 同步档(≤96KB)由调用方经 [encodeCapped] 另行生成——原图保留本地显示。
   /// 用户在裁剪页取消返回 null。
