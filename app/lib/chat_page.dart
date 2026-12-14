@@ -70,6 +70,7 @@ class _ChatPageState extends State<ChatPage> {
 
   /// 输入框是否有可发送文本(驱动发送钮置灰)。
   bool _hasText = false;
+  bool _inputFocused = false;
 
   /// 聊天列实际宽度(消息列表 LayoutBuilder 写入):气泡最大宽按列宽
   /// 算而非整窗宽,桌面三栏下气泡不再占满右栏。0 = 尚未布局。
@@ -247,6 +248,14 @@ class _ChatPageState extends State<ChatPage> {
   }
 
   /// 输入变化:只在空/非空翻转时 setState,避免每敲一字整页重绘。
+  /// 输入栏聚焦 → Apple Intelligence 式彩虹辉光描边。
+  void _onFocusChanged() {
+    if (!mounted || _disposed) return;
+    if (_inputFocus.hasFocus != _inputFocused) {
+      setState(() => _inputFocused = _inputFocus.hasFocus);
+    }
+  }
+
   void _onInputChanged() {
     final has = _input.text.trim().isNotEmpty;
     if (has == _hasText || !mounted || _disposed) return;
@@ -257,6 +266,7 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _input.addListener(_onInputChanged);
+    _inputFocus.addListener(_onFocusChanged);
     final engine = widget.engine;
     _highlightTargetId = widget.highlightMsgId;
     final highlighted = widget.highlightMsgId == null
@@ -545,6 +555,7 @@ class _ChatPageState extends State<ChatPage> {
       s.cancel();
     }
     _input.removeListener(_onInputChanged);
+    _inputFocus.removeListener(_onFocusChanged);
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
@@ -1261,7 +1272,7 @@ class _ChatPageState extends State<ChatPage> {
     Widget page = GlassScaffold(
       appBar: _selecting ? _selectionBar() : _normalBar(),
       showBack: false,
-      paintBackground: !widget.embedded,
+      paintBackground: true,
       backgroundColor: p.chatCanvas,
       body: Stack(
         fit: StackFit.expand,
@@ -2056,9 +2067,15 @@ class _ChatPageState extends State<ChatPage> {
                       boxShadow: _hasText
                           ? [
                               BoxShadow(
-                                color: p.accent.withValues(alpha: 0.38),
-                                blurRadius: 14,
-                                offset: const Offset(0, 5),
+                                color: p.accent.withValues(alpha: 0.50),
+                                blurRadius: 18,
+                                offset: const Offset(0, 6),
+                              ),
+                              BoxShadow(
+                                color: const Color(0xFFE879F9)
+                                    .withValues(alpha: 0.35),
+                                blurRadius: 12,
+                                offset: const Offset(0, 2),
                               ),
                             ]
                           : null,
@@ -2094,34 +2111,49 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ],
     );
-    if (widget.embedded) {
-      return Container(
-        margin: const EdgeInsets.fromLTRB(
-          GlassSpace.md,
-          GlassSpace.xs,
-          GlassSpace.md,
-          GlassSpace.md,
-        ),
-        padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
-        decoration: BoxDecoration(
-          color: p.cardTop,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: p.separator, width: 0.5),
-        ),
-        child: inputColumn,
-      );
-    }
-    return GlassContainer(
+    final bar = widget.embedded
+        ? GlassContainer(
+            padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
+            radius: 26,
+            blur: true,
+            child: inputColumn,
+          )
+        : GlassContainer(
+            padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
+            radius: 28,
+            blur: true,
+            child: inputColumn,
+          );
+    // 聚焦辉光:外层彩虹渐变描边 + 柔光晕,AnimatedContainer 平滑进出。
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
       margin: const EdgeInsets.fromLTRB(
         GlassSpace.md,
         GlassSpace.xs,
         GlassSpace.md,
         GlassSpace.md,
       ),
-      padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
-      radius: 26,
-      blur: true,
-      child: inputColumn,
+      padding: const EdgeInsets.all(1.6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(30),
+        gradient: _inputFocused ? p.glowGradient : null,
+        boxShadow: _inputFocused
+            ? [
+                BoxShadow(
+                  color: const Color(0xFF9B5CFF).withValues(alpha: 0.35),
+                  blurRadius: 26,
+                  offset: const Offset(0, 8),
+                ),
+                BoxShadow(
+                  color: const Color(0xFF38BDF8).withValues(alpha: 0.25),
+                  blurRadius: 18,
+                  offset: const Offset(0, 2),
+                ),
+              ]
+            : null,
+      ),
+      child: bar,
     );
   }
 
@@ -2832,24 +2864,24 @@ class _MessageBubble extends StatelessWidget {
       constraints: BoxConstraints(
         maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
         gradient: mine ? p.accentGradient : p.cardGradient,
         border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
         boxShadow: [
           BoxShadow(
             color: mine
-                ? p.accent.withValues(alpha: 0.30)
+                ? p.accent.withValues(alpha: 0.38)
                 : p.cardShadowSoft,
-            blurRadius: mine ? 14 : 10,
-            offset: const Offset(0, 5),
+            blurRadius: mine ? 18 : 14,
+            offset: const Offset(0, 6),
           ),
         ],
         borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 18 : 6),
-          topRight: Radius.circular(mine ? 6 : 18),
-          bottomLeft: const Radius.circular(18),
-          bottomRight: const Radius.circular(18),
+          topLeft: Radius.circular(mine ? 22 : 7),
+          topRight: Radius.circular(mine ? 7 : 22),
+          bottomLeft: const Radius.circular(22),
+          bottomRight: const Radius.circular(22),
         ),
       ),
       child: Column(

@@ -28,14 +28,20 @@ class Skin {
       );
 }
 
-/// 内置皮肤:旧配色的色彩与氛围找回来了,但每套都精修过饱和度——
-/// 双色渐变只出现在气泡/个人卡/主按钮,底色是皮肤微染的暖纸。
+/// 内置皮肤:双色只出现在气泡/个人卡/主按钮与辉光,底色是极光冷调。
 class Skins {
+  /// 默认皮肤:极光蓝紫(2026 现代感);旧用户已存的皮肤 id 不受影响。
+  static const aurora = Skin(
+    id: 'aurora',
+    name: '极光',
+    primary: Color(0xFF4F7CFF),
+    accent: Color(0xFF9B5CFF),
+  );
   static const melon = Skin(
     id: 'melon',
     name: '薄荷汽水',
-    primary: Color(0xFF0DBD8B),
-    accent: Color(0xFF06A8C7),
+    primary: Color(0xFF0BB5A0),
+    accent: Color(0xFF0EA5D6),
   );
   static const soda = Skin(
     id: 'soda',
@@ -68,10 +74,10 @@ class Skins {
     accent: Color(0xFF65A30D),
   );
 
-  static const all = [melon, soda, blueberry, grape, peach, forest];
+  static const all = [aurora, melon, soda, blueberry, grape, peach, forest];
 
   static Skin byId(String? id) =>
-      all.firstWhere((s) => s.id == id, orElse: () => melon);
+      all.firstWhere((s) => s.id == id, orElse: () => aurora);
 }
 
 /// 主题控制器:皮肤 + 明暗模式,持久化到本地。
@@ -79,7 +85,7 @@ class ThemeController extends ChangeNotifier {
   static const _keySkin = 'theme_skin';
   static const _keyMode = 'theme_mode';
 
-  Skin _skin = Skins.melon;
+  Skin _skin = Skins.aurora;
   ThemeMode _mode = ThemeMode.system;
 
   Skin get skin => _skin;
