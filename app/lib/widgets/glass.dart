@@ -21,15 +21,21 @@ import '../theme/glass_tokens.dart';
 /// 页面背景:Telegram 式纯色底(浅灰分组底/深蓝灰),无渐变无光晕。
 /// 玻璃只出现在功能层(tab bar/导航/输入栏),内容区一律实色。
 class GlassBackground extends StatelessWidget {
-  const GlassBackground({super.key, this.child, this.repaint = true});
+  const GlassBackground({
+    super.key,
+    this.child,
+    this.repaint = true,
+    this.color,
+  });
 
   final Widget? child;
+  final Color? color;
   final bool repaint;
 
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    Widget bg = ColoredBox(color: p.canvas, child: child);
+    Widget bg = ColoredBox(color: color ?? p.canvas, child: child);
     if (repaint) bg = RepaintBoundary(child: bg);
     return bg;
   }
@@ -2014,6 +2020,7 @@ class GlassScaffold extends StatelessWidget {
           if (paintBackground)
             Positioned.fill(
               child: GlassBackground(
+                color: backgroundColor,
                 child: dark ? const ColoredBox(color: Color(0xCC000000)) : null,
               ),
             ),
