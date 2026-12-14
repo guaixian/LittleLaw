@@ -958,7 +958,14 @@ class _DevicesPageState extends State<DevicesPage> {
         changed = true;
       }
     }
-    final peers = engine.peers;
+    final peers = [...engine.peers]
+      ..sort((a, b) {
+        final ao = engine.isOnline(a.deviceId) ? 0 : 1;
+        final bo = engine.isOnline(b.deviceId) ? 0 : 1;
+        return ao != bo
+            ? ao.compareTo(bo)
+            : a.deviceName.compareTo(b.deviceName);
+      });
     for (final peer in peers) {
       if (_knownPeerIds.add(peer.deviceId)) {
         if (peer.lastHost != null && peer.lastPort != null) {
@@ -999,7 +1006,14 @@ class _DevicesPageState extends State<DevicesPage> {
   @override
   Widget build(BuildContext context) {
     final engine = _engineInstance;
-    final peers = engine.peers;
+    final peers = [...engine.peers]
+      ..sort((a, b) {
+        final ao = engine.isOnline(a.deviceId) ? 0 : 1;
+        final bo = engine.isOnline(b.deviceId) ? 0 : 1;
+        return ao != bo
+            ? ao.compareTo(bo)
+            : a.deviceName.compareTo(b.deviceName);
+      });
     // 渲染时过滤:已配对设备不出现在附近列表(同意配对瞬间即消失)。
     _discovered.removeWhere((id, d) => engine.peerById(id) != null);
     final discovered = _discovered.values.toList();
@@ -1037,9 +1051,7 @@ class _DevicesPageState extends State<DevicesPage> {
                 ),
               ),
             if (!discovering && peers.isNotEmpty) ...[
-              SliverToBoxAdapter(
-                child: SectionHeader(L10n.t('devices.paired')),
-              ),
+              SliverToBoxAdapter(child: SectionHeader('按在线状态排序')),
               SliverToBoxAdapter(
                 child: GlassGroup(
                   dividerIndent: 62,
@@ -1137,161 +1149,81 @@ class _DevicesPageState extends State<DevicesPage> {
     );
   }
 
-  /// 本机身份卡:渐变主卡 + 在线统计 + 搜索入口。
+  /// Telegram 式页头:居中标题 + 右侧动作;联系人带搜索胶囊。
+  /// 身份信息只在设置页,不再每页复制渐变身份卡。
   Widget _header(LittleLawEngine engine) {
     final p = GlassPalette.of(context);
-    final online = engine.peers
-        .where((x) => engine.isOnline(x.deviceId))
-        .length;
-    final avatar = Avatars.imageOf(engine);
+    final discovering = widget.view == DevicesView.discovery;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        GlassPageTitle(
-          title: L10n.t(
-            widget.view == DevicesView.discovery
-                ? 'nav.discovery'
-                : 'nav.contacts',
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+          child: Row(
+            children: [
+              const SizedBox(width: 40),
+              Expanded(
+                child: Text(
+                  L10n.t(discovering ? 'nav.discovery' : 'nav.contacts'),
+                  textAlign: TextAlign.center,
+                  style: GlassText.headline(p).copyWith(fontSize: 17),
+                ),
+              ),
+              GestureDetector(
+                onTap: discovering
+                    ? _openConnect
+                    : () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => GroupCreatePage(engine: engine),
+                        ),
+                      ),
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: p.isDark ? p.cardTop : Colors.white,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: p.cardBorder, width: 0.8),
+                  ),
+                  child: Tooltip(
+                    message: L10n.t('contacts.add'),
+                    child: Icon(
+                      Icons.add_rounded,
+                      size: 22,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-          subtitle: L10n.t('header.tagline'),
-          actions: [
-            GlassIconButton(
-              icon: Icons.search_rounded,
-              tooltip: L10n.t('common.search'),
-              glass: true,
-              onPressed: () => Navigator.of(context).push(
+        ),
+        if (!discovering)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: GestureDetector(
+              onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => SearchPage(engine: engine)),
               ),
+              child: Container(
+                height: 40,
+                decoration: BoxDecoration(
+                  color: p.fieldFill,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.search_rounded, size: 18, color: p.textMuted),
+                    const SizedBox(width: 6),
+                    Text(
+                      L10n.t('common.search'),
+                      style: TextStyle(fontSize: 15, color: p.textMuted),
+                    ),
+                  ],
+                ),
+              ),
             ),
-            if (widget.view == DevicesView.discovery)
-              GlassIconButton(
-                icon: Icons.add_rounded,
-                tooltip: L10n.t('contacts.add'),
-                glass: true,
-                onPressed: _openConnect,
-              ),
-          ],
-        ),
-        Container(
-          margin: const EdgeInsets.fromLTRB(
-            GlassSpace.gutter,
-            GlassSpace.xs,
-            GlassSpace.gutter,
-            GlassSpace.sm,
           ),
-          padding: const EdgeInsets.all(GlassSpace.lg + 2),
-          decoration: BoxDecoration(
-            gradient: p.accentGradient,
-            borderRadius: BorderRadius.circular(GlassRadius.card),
-            boxShadow: [
-              BoxShadow(
-                color: p.accent.withValues(alpha: 0.30),
-                blurRadius: 26,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 54,
-                    height: 54,
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: p.onAccent.withValues(alpha: 0.22),
-                    ),
-                    child: CircleAvatar(
-                      backgroundColor: Colors.transparent,
-                      backgroundImage: avatar,
-                      child: avatar == null
-                          ? Icon(
-                              Identity.platformName() == 'android' ||
-                                      Identity.platformName() == 'ios'
-                                  ? Icons.smartphone
-                                  : Icons.computer_outlined,
-                              color: p.onAccent,
-                              size: 26,
-                            )
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(width: GlassSpace.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          engine.identity.deviceName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GlassText.title3(
-                            p,
-                          ).copyWith(color: p.onAccent),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '${platformLabel(Identity.platformName())} · '
-                          '${engine.identity.deviceModel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: GlassText.caption(
-                            p,
-                          ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: GlassSpace.sm),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.onAccent.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(GlassRadius.pill),
-                    ),
-                    child: Text(
-                      L10n.t('header.onlineCount', {'n': online}),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: p.onAccent,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: GlassSpace.md),
-              Row(
-                children: [
-                  Icon(
-                    Icons.fingerprint,
-                    size: 14,
-                    color: p.onAccent.withValues(alpha: 0.72),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      engine.identity.fingerprint,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GlassText.mono(
-                        p,
-                        size: 11,
-                        color: p.onAccent.withValues(alpha: 0.72),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
       ],
     );
   }
@@ -1929,9 +1861,13 @@ class _ProfilePageState extends State<ProfilePage> {
         children: [
           // 内嵌桌面壳抑制大标题,身份卡为唯一身份展示。
           if (!widget.embedded)
-            GlassPageTitle(
-              title: L10n.t('nav.profile'),
-              subtitle: '身份、外观与连接设置',
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+              child: Text(
+                L10n.t('nav.settings'),
+                textAlign: TextAlign.center,
+                style: GlassText.headline(p).copyWith(fontSize: 17),
+              ),
             ),
           _identityCard(engine),
           const SectionHeader('个人资料'),
@@ -1939,6 +1875,7 @@ class _ProfilePageState extends State<ProfilePage> {
             children: [
               GlassRow(
                 icon: Icons.face_retouching_natural_outlined,
+                iconColor: const Color(0xFFFF3B30),
                 title: '默认头像包',
                 subtitle: '二次元头像 · 昵称 · 个性签名',
                 chevron: true,
@@ -1960,6 +1897,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Builder(
                 builder: (rowContext) => GlassRow(
                   icon: Icons.palette_outlined,
+                  iconColor: const Color(0xFF2AABEE),
                   title: '主题皮肤',
                   subtitle: themeController.skin.name,
                   chevron: true,
@@ -1969,6 +1907,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Builder(
                 builder: (rowContext) => GlassRow(
                   icon: Icons.brightness_6_outlined,
+                  iconColor: const Color(0xFF5AC8FA),
                   title: '外观模式',
                   subtitle: switch (themeController.mode) {
                     ThemeMode.light => '浅色',
@@ -1981,13 +1920,15 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               GlassRow(
                 icon: Icons.wallpaper_rounded,
+                iconColor: const Color(0xFFAF52DE),
                 title: '聊天壁纸',
-                subtitle: ProfilePrefs.wallpaper?.name ?? '默认氛围底',
+                subtitle: ProfilePrefs.wallpaper?.name ?? '默认 Telegram 底',
                 chevron: true,
                 onTap: _pickWallpaper,
               ),
               GlassRow(
                 icon: Icons.speed_rounded,
+                iconColor: const Color(0xFFFF9500),
                 title: '降低视觉特效',
                 subtitle: '关闭实时模糊,旧设备更流畅',
                 trailing: Switch.adaptive(
@@ -2003,6 +1944,7 @@ class _ProfilePageState extends State<ProfilePage> {
             children: [
               GlassRow(
                 icon: Icons.dns_outlined,
+                iconColor: const Color(0xFF8E8E93),
                 title: L10n.t('connect.servers'),
                 subtitle: '${L10n.t('connect.serversSub')} · 备份与恢复',
                 chevron: true,
@@ -2014,6 +1956,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               GlassRow(
                 icon: Icons.folder_outlined,
+                iconColor: const Color(0xFF5AC8FA),
                 title: '数据目录',
                 subtitle: engine.dataDir,
                 chevron: true,
@@ -2022,6 +1965,7 @@ class _ProfilePageState extends State<ProfilePage> {
               Builder(
                 builder: (rowContext) => GlassRow(
                   icon: Icons.translate_rounded,
+                  iconColor: const Color(0xFFAF52DE),
                   title: L10n.t('settings.lang'),
                   subtitle: switch (L10n.code) {
                     'zh' => '中文',
@@ -2039,6 +1983,7 @@ class _ProfilePageState extends State<ProfilePage> {
             children: [
               GlassRow(
                 icon: Icons.system_update_outlined,
+                iconColor: const Color(0xFF0ACF83),
                 title: '检查更新',
                 subtitle: _updateSubtitle,
                 trailing: _checkingUpdate
@@ -2052,6 +1997,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               GlassRow(
                 icon: Icons.school_outlined,
+                iconColor: const Color(0xFFFF9500),
                 title: L10n.t('intro.replay'),
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
@@ -2062,6 +2008,7 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
               GlassRow(
                 icon: Icons.info_outline_rounded,
+                iconColor: const Color(0xFF2AABEE),
                 title: '关于 LittleLaw',
                 subtitle: 'v${Updater.currentVersion} · NoServer 架构 · 协议 v1',
               ),
@@ -2085,15 +2032,9 @@ class _ProfilePageState extends State<ProfilePage> {
       ),
       padding: const EdgeInsets.all(GlassSpace.lg + 2),
       decoration: BoxDecoration(
-        gradient: p.accentGradient,
+        color: p.cardTop,
         borderRadius: BorderRadius.circular(GlassRadius.card),
-        boxShadow: [
-          BoxShadow(
-            color: p.accent.withValues(alpha: 0.28),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
-          ),
-        ],
+        border: Border.all(color: p.cardBorder, width: 0.8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2132,11 +2073,8 @@ class _ProfilePageState extends State<ProfilePage> {
                   height: 62,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: p.onAccent.withValues(alpha: 0.20),
-                    border: Border.all(
-                      color: p.onAccent.withValues(alpha: 0.55),
-                      width: 2,
-                    ),
+                    color: p.accent,
+                    border: Border.all(color: p.cardBorder, width: 2),
                     image: avatar != null
                         ? DecorationImage(image: avatar, fit: BoxFit.cover)
                         : null,
@@ -2146,11 +2084,11 @@ class _ProfilePageState extends State<ProfilePage> {
                           padding: const EdgeInsets.all(16),
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: p.onAccent,
+                            color: Colors.white,
                           ),
                         )
                       : (avatar == null
-                            ? Icon(Icons.person, color: p.onAccent, size: 30)
+                            ? Icon(Icons.person, color: Colors.white, size: 30)
                             : null),
                 ),
               ),
@@ -2163,7 +2101,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       engine.identity.deviceName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GlassText.title3(p).copyWith(color: p.onAccent),
+                      style: GlassText.title3(p),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -2173,7 +2111,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       overflow: TextOverflow.ellipsis,
                       style: GlassText.caption(
                         p,
-                      ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
+                      ).copyWith(color: p.textSecondary),
                     ),
                     if (ProfilePrefs.signature.value.isNotEmpty) ...[
                       const SizedBox(height: 3),
@@ -2182,7 +2120,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: GlassText.caption(p).copyWith(
-                          color: p.onAccent.withValues(alpha: 0.92),
+                          color: p.textPrimary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -2193,7 +2131,7 @@ class _ProfilePageState extends State<ProfilePage> {
               GlassIconButton(
                 icon: Icons.edit_outlined,
                 tooltip: '修改设备名',
-                color: p.onAccent,
+                color: Colors.white,
                 onPressed: () => _rename(engine),
               ),
             ],
@@ -2214,9 +2152,7 @@ class _ProfilePageState extends State<ProfilePage> {
           width: 64,
           child: Text(
             label,
-            style: GlassText.caption2(
-              p,
-            ).copyWith(color: p.onAccent.withValues(alpha: 0.72)),
+            style: GlassText.caption2(p).copyWith(color: p.textMuted),
           ),
         ),
         Expanded(
@@ -2224,11 +2160,7 @@ class _ProfilePageState extends State<ProfilePage> {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: GlassText.mono(
-              p,
-              size: 11,
-              color: p.onAccent.withValues(alpha: 0.92),
-            ),
+            style: GlassText.mono(p, size: 11, color: p.textSecondary),
           ),
         ),
         GestureDetector(
@@ -2236,11 +2168,7 @@ class _ProfilePageState extends State<ProfilePage> {
             await Clipboard.setData(ClipboardData(text: value));
             showToast('已复制$label', type: ToastType.success);
           },
-          child: Icon(
-            Icons.copy_rounded,
-            size: 14,
-            color: p.onAccent.withValues(alpha: 0.72),
-          ),
+          child: Icon(Icons.copy_rounded, size: 14, color: p.textMuted),
         ),
       ],
     );
