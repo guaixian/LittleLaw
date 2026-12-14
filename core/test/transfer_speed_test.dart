@@ -87,7 +87,7 @@ void main() {
     final sw = Stopwatch()..start();
     await a.sendFile(b.identity.deviceId, f.path);
     await waitFor(() => done != null,
-        description: '$name 完成', timeout: const Duration(minutes: 8));
+        description: '$name 完成', timeout: const Duration(minutes: 2));
     sw.stop();
     await sub.cancel();
     final mbps = (bytes / 1024 / 1024) / (sw.elapsedMilliseconds / 1000);
@@ -101,7 +101,7 @@ void main() {
     final t = await xfer('grpc', 16 << 20);
     expect(t.inSeconds, lessThan(30),
         reason: '本机回环 16MB 应秒级完成');
-  }, timeout: const Timeout(Duration(minutes: 10)));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('传输速度:信封回退(gRPC 地址不可达)', () async {
     // 毒化 B 眼中 A 的 fetch 地址:会话已建立不受影响,
@@ -110,5 +110,5 @@ void main() {
     final t = await xfer('envelope', 4 << 20);
     expect(t.inSeconds, lessThan(60),
         reason: '信封路径 4MB 不应超过 60s(43KB/s 级别 = 回归)');
-  }, timeout: const Timeout(Duration(minutes: 10)));
+  }, timeout: const Timeout(Duration(minutes: 3)));
 }
