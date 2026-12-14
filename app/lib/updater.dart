@@ -13,7 +13,9 @@ import 'toast.dart';
 /// - 其他平台:仅提示有新版本。
 ///
 /// 安全约束:
-///  - 下载 URL 必须是 https 且 host ∈ GitHub 官方域名白名单;
+///  - 下载 URL 必须是 https 且 host ∈ GitHub 官方域名白名单,每一跳
+///    重定向都重新校验(手动跟随,不信任 HttpClient 自动跳转);
+///  - 下载有总超时与字节上限,防慢速/无限流耗尽磁盘与电量;
 ///  - 下载完成强制校验 GitHub API 提供的 sha256 digest,不匹配删除拒装;
 ///  - 产物落在本端数据目录 tmp 下,不进系统共享临时目录。
 class AppUpdate {
@@ -51,7 +53,7 @@ class Updater {
   static const _channel = MethodChannel('dev.littlelaw/share');
 
   /// 当前应用版本(与 pubspec 同步维护;发布时一起改)。
-  static const currentVersion = '2.6.15';
+  static const currentVersion = '2.6.16';
 
   /// 下载源白名单:只允许 GitHub 官方域名,防 API/链路被劫持后跳到任意主机。
   static const _allowedHosts = {
@@ -61,15 +63,82 @@ class Updater {
     'api.github.com',
   };
 
-  static int _ver(String v) {
-    final parts = v
-        .split(RegExp(r'[.+-]'))
-        .map((s) => int.tryParse(s) ?? 0)
-        .toList();
-    while (parts.length < 3) {
-      parts.add(0);
+  /// 下载字节上限:当前产物(apk/exe/dmg/deb)均在百 MB 量级,
+  /// 500 MiB 留足增长余量,又能挡住无限流/超大文件耗尽磁盘。
+  static const _maxDownloadBytes = 500 * 1024 * 1024;
+
+  /// 下载总超时(含全部重定向与读体):慢速滴流也不能无限拖。
+  static const _downloadTimeout = Duration(minutes: 10);
+
+  /// Release JSON 上限:正常几十 KiB,2 MiB 足够容纳长更新说明。
+  static const _maxJsonBytes = 2 * 1024 * 1024;
+
+  static const _maxRedirects = 5;
+
+  /// 简单 semver 比较:返回 <0 / 0 / >0;任一版本无法解析返回 null。
+  ///
+  /// 逐段数值比较 major/minor/patch(旧实现把三段压成一个整数,
+  /// minor/patch ≥1000 时会进位串段,如 2.6.1000 被误判等于 2.7.0);
+  /// 预发布后缀按 semver 规则:2.7.0-beta < 2.7.0,标识符逐个比较
+  /// (数值标识按数值比且小于字符串标识,短列表在前缀相同时更小);
+  /// `+build` 元数据不参与比较。
+  static int? compareVersions(String a, String b) {
+    final pa = _parseVersion(a);
+    final pb = _parseVersion(b);
+    if (pa == null || pb == null) return null;
+    for (var i = 0; i < 3; i++) {
+      if (pa.core[i] != pb.core[i]) return pa.core[i] < pb.core[i] ? -1 : 1;
     }
-    return parts[0] * 1000000 + parts[1] * 1000 + parts[2];
+    final preA = pa.prerelease;
+    final preB = pb.prerelease;
+    if (preA.isEmpty && preB.isEmpty) return 0;
+    if (preA.isEmpty) return 1; // 正式版 > 预发布
+    if (preB.isEmpty) return -1;
+    final n = preA.length < preB.length ? preA.length : preB.length;
+    for (var i = 0; i < n; i++) {
+      final x = preA[i];
+      final y = preB[i];
+      if (x == y) continue;
+      final xi = int.tryParse(x);
+      final yi = int.tryParse(y);
+      if (xi != null && yi != null) return xi < yi ? -1 : 1;
+      if (xi != null) return -1; // 数值标识 < 字符串标识
+      if (yi != null) return 1;
+      return x.compareTo(y) < 0 ? -1 : 1;
+    }
+    if (preA.length == preB.length) return 0;
+    return preA.length < preB.length ? -1 : 1;
+  }
+
+  static ({List<int> core, List<String> prerelease})? _parseVersion(
+      String v) {
+    var s = v.trim();
+    if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
+    final plus = s.indexOf('+');
+    if (plus >= 0) s = s.substring(0, plus); // build 元数据忽略
+    var prerelease = const <String>[];
+    final dash = s.indexOf('-');
+    if (dash >= 0) {
+      final pre = s.substring(dash + 1);
+      if (pre.isEmpty) return null;
+      prerelease = pre.split('.');
+      if (prerelease.any((id) => id.isEmpty)) return null;
+      s = s.substring(0, dash);
+    }
+    final parts = s.split('.');
+    if (parts.isEmpty || parts.length > 3) return null;
+    final core = <int>[];
+    for (final part in parts) {
+      // 只接受纯数字段(拒绝 "6a" 这类半解析),防误判新旧。
+      if (!RegExp(r'^\d+$').hasMatch(part)) return null;
+      final value = int.tryParse(part);
+      if (value == null) return null;
+      core.add(value);
+    }
+    while (core.length < 3) {
+      core.add(0);
+    }
+    return (core: core, prerelease: prerelease);
   }
 
   /// 查询最新版本。检查失败时返回 error 态(区别于"已是最新")。
@@ -82,7 +151,12 @@ class Updater {
             UpdateCheckStatus.error, null, 'Release 标签无效: "$tag"');
       }
       final latest = tag.substring(1);
-      if (_ver(latest) <= _ver(currentVersion)) {
+      final cmp = compareVersions(latest, currentVersion);
+      if (cmp == null) {
+        return UpdateCheckResult(
+            UpdateCheckStatus.error, null, 'Release 版本号无法解析: "$tag"');
+      }
+      if (cmp <= 0) {
         return UpdateCheckResult(UpdateCheckStatus.upToDate);
       }
 
@@ -110,10 +184,7 @@ class Updater {
             UpdateCheckStatus.error, null, 'Release 缺少产物 $want');
       }
       final url = (hit['browser_download_url'] ?? '') as String;
-      final uri = Uri.tryParse(url);
-      if (uri == null ||
-          !uri.isScheme('https') ||
-          !_allowedHosts.contains(uri.host)) {
+      if (!_isAllowedUrl(Uri.tryParse(url))) {
         return UpdateCheckResult(
             UpdateCheckStatus.error, null, '下载地址不受信任: $url');
       }
@@ -124,13 +195,18 @@ class Updater {
         return UpdateCheckResult(
             UpdateCheckStatus.error, null, 'Release 产物缺少有效的 sha256 摘要,拒绝安装');
       }
+      final sizeBytes = (hit['size'] as num?)?.toInt() ?? 0;
+      if (sizeBytes > _maxDownloadBytes) {
+        return UpdateCheckResult(UpdateCheckStatus.error, null,
+            'Release 产物超过下载上限(${_maxDownloadBytes ~/ (1024 * 1024)} MiB),拒绝下载');
+      }
       return UpdateCheckResult(
         UpdateCheckStatus.available,
         AppUpdate(
           version: latest,
           assetName: want,
           url: url,
-          sizeBytes: (hit['size'] as num?)?.toInt() ?? 0,
+          sizeBytes: sizeBytes,
           notes: ((json['body'] ?? '') as String)
               .split('\n')
               .take(12)
@@ -143,31 +219,159 @@ class Updater {
     }
   }
 
+  static bool _isAllowedUrl(Uri? uri) =>
+      uri != null && uri.isScheme('https') && _allowedHosts.contains(uri.host);
+
+  /// 手动跟随重定向的 GET:每一跳(含初始 URL 与重定向目标)都复检
+  /// https + host 白名单,不合规立即抛错。GitHub 产物直链会 302 到
+  /// release-assets.githubusercontent.com,白名单已含该域名。
+  /// [deadline] 为整段请求(含读体由调用方继续遵守)的截止时刻。
+  static Future<HttpClientResponse> _getFollowingRedirects(
+    HttpClient client,
+    Uri initial,
+    DateTime deadline,
+  ) async {
+    var uri = initial;
+    for (var hop = 0; hop <= _maxRedirects; hop++) {
+      if (!_isAllowedUrl(uri)) {
+        throw HttpException('下载地址不受信任: $uri');
+      }
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('请求超时', _downloadTimeout);
+      }
+      final req = await client.getUrl(uri).timeout(remaining);
+      req.followRedirects = false;
+      req.headers.set('User-Agent', 'littlelaw-updater');
+      final res = await req.close().timeout(
+          deadline.difference(DateTime.now()) > Duration.zero
+              ? deadline.difference(DateTime.now())
+              : Duration.zero);
+      if (res.statusCode == 301 ||
+          res.statusCode == 302 ||
+          res.statusCode == 303 ||
+          res.statusCode == 307 ||
+          res.statusCode == 308) {
+        final location = res.headers.value(HttpHeaders.locationHeader);
+        // 排空并关闭重定向响应体,释放连接;超时则直接放弃等待。
+        try {
+          await res.drain<void>().timeout(const Duration(seconds: 5));
+        } catch (_) {}
+        if (location == null || location.isEmpty) {
+          throw HttpException('HTTP ${res.statusCode} 缺少 Location');
+        }
+        if (hop == _maxRedirects) {
+          throw const HttpException('重定向次数过多');
+        }
+        // 相对 Location 按当前 URI 解析;下一轮循环复检白名单。
+        uri = uri.resolve(location);
+        continue;
+      }
+      return res;
+    }
+    throw const HttpException('重定向次数过多');
+  }
+
   /// 下载到数据目录下的 tmp(不进系统共享临时目录),校验 sha256 后返回本地路径。
-  /// [progress] 回调 (已下载, 总量)。
+  /// [progress] 回调 (已下载, 总量),节流至约每 200ms / 1 MiB 一次。
   static Future<String> download(AppUpdate u, String dataDir,
       void Function(int done, int total) progress) async {
+    if (u.sizeBytes > _maxDownloadBytes) {
+      throw '安装包超过下载上限(${_maxDownloadBytes ~/ (1024 * 1024)} MiB),已取消';
+    }
     final tmpDir = Directory('$dataDir/tmp');
     if (!tmpDir.existsSync()) tmpDir.createSync(recursive: true);
     final file = File('${tmpDir.path}/${u.assetName}');
     final sink = file.openWrite();
     HttpClient? client;
+    var sinkClosed = false;
     try {
       client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-      final req = await client.getUrl(Uri.parse(u.url));
-      final res = await req.close().timeout(const Duration(minutes: 10));
+      // 总超时从发起请求起算,覆盖重定向与整个读体过程。
+      final deadline = DateTime.now().add(_downloadTimeout);
+      final res = await _getFollowingRedirects(
+          client, Uri.parse(u.url), deadline);
       if (res.statusCode != 200) {
+        try {
+          await res.drain<void>().timeout(const Duration(seconds: 5));
+        } catch (_) {}
         throw HttpException('HTTP ${res.statusCode}');
       }
-      var done = 0;
+      if (res.contentLength > _maxDownloadBytes) {
+        throw '安装包超过下载上限(${_maxDownloadBytes ~/ (1024 * 1024)} MiB),已取消';
+      }
       final total = res.contentLength > 0 ? res.contentLength : u.sizeBytes;
-      await for (final chunk in res) {
-        sink.add(chunk);
-        done += chunk.length;
-        progress(done, total);
+      var done = 0;
+      var lastReportAt = DateTime.fromMillisecondsSinceEpoch(0);
+      var lastReported = -1;
+      void report({bool force = false}) {
+        final now = DateTime.now();
+        // 节流:避免每块都触发 UI setState;完成时强制报一次。
+        if (!force &&
+            now.difference(lastReportAt) <
+                const Duration(milliseconds: 200) &&
+            done - lastReported < 1024 * 1024) {
+          return;
+        }
+        lastReportAt = now;
+        lastReported = done;
+        try {
+          progress(done, total);
+        } catch (_) {
+          // UI 回调异常不应中断下载。
+        }
+      }
+
+      // 手动订阅以便总超时到点能真正取消读体(Stream.timeout 是
+      // 空闲超时,慢速滴流永远触发不了)。
+      final completer = Completer<void>();
+      late final StreamSubscription<List<int>> sub;
+      final remaining = deadline.difference(DateTime.now());
+      final timer =
+          Timer(remaining > Duration.zero ? remaining : Duration.zero, () {
+        if (!completer.isCompleted) {
+          completer.completeError(
+              TimeoutException('下载超时', _downloadTimeout));
+        }
+        sub.cancel();
+      });
+      sub = res.listen(
+        (chunk) {
+          done += chunk.length;
+          // 字节上限:声明大小与实际流量双查;API 给了 size 时
+          // 超出即异常(最终还有 sha256 兜底,这里先止损)。
+          if (done > _maxDownloadBytes ||
+              (u.sizeBytes > 0 && done > u.sizeBytes)) {
+            if (!completer.isCompleted) {
+              completer.completeError('安装包大小异常,已取消下载');
+            }
+            sub.cancel();
+            return;
+          }
+          sink.add(chunk);
+          report();
+        },
+        onError: (Object e) {
+          if (!completer.isCompleted) completer.completeError(e);
+        },
+        onDone: () {
+          if (!completer.isCompleted) completer.complete();
+        },
+        cancelOnError: true,
+      );
+      try {
+        await completer.future;
+      } finally {
+        timer.cancel();
+        await sub.cancel();
+      }
+      report(force: true);
+      if (u.sizeBytes > 0 && done != u.sizeBytes) {
+        throw '安装包不完整($done/${u.sizeBytes} 字节),已取消';
       }
       await sink.flush();
       await sink.close();
+      sinkClosed = true;
       client.close();
       client = null;
 
@@ -181,9 +385,11 @@ class Updater {
       }
       return file.path;
     } catch (e) {
-      try {
-        await sink.close();
-      } catch (_) {}
+      if (!sinkClosed) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
       client?.close(force: true);
       try {
         if (file.existsSync()) file.deleteSync();
@@ -235,14 +441,31 @@ class Updater {
   static Future<Map<String, dynamic>> _getJson(String url) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
     try {
-      final req = await client.getUrl(Uri.parse(url));
-      req.headers.set('User-Agent', 'littlelaw-updater');
-      final res = await req.close();
-      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
-      final body = await res.transform(utf8.decoder).join();
-      return jsonDecode(body) as Map<String, dynamic>;
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      final res =
+          await _getFollowingRedirects(client, Uri.parse(url), deadline);
+      if (res.statusCode != 200) {
+        try {
+          await res.drain<void>().timeout(const Duration(seconds: 5));
+        } catch (_) {}
+        throw HttpException('HTTP ${res.statusCode}');
+      }
+      // 限量读体:超限即取消,不把任意大响应读进内存。
+      final bytes = <int>[];
+      // 空闲超时取剩余总时限与 15s 的较小者,每块再查截止时刻,
+      // 慢速滴流最迟在截止后一个空闲窗口内被掐断。
+      await for (final chunk in res.timeout(const Duration(seconds: 15))) {
+        if (DateTime.now().isAfter(deadline)) {
+          throw TimeoutException('请求超时', const Duration(seconds: 30));
+        }
+        bytes.addAll(chunk);
+        if (bytes.length > _maxJsonBytes) {
+          throw const HttpException('Release 信息过大');
+        }
+      }
+      return jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
     } finally {
-      client.close();
+      client.close(force: true);
     }
   }
 

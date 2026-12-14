@@ -26,6 +26,9 @@ class _CallPageState extends State<CallPage> {
   var _seconds = 0;
   Timer? _durationTimer;
 
+  /// 本页是否已主动 pop,防 ended 自动返回与返回键处理重复 pop。
+  bool _popped = false;
+
   @override
   void initState() {
     super.initState();
@@ -34,18 +37,22 @@ class _CallPageState extends State<CallPage> {
     _speakerOn = widget.manager.speakerOn;
     _sub = widget.manager.stateChanges.listen((s) {
       if (!mounted) return;
-      setState(() => _state = s.state);
+      setState(() {
+        _state = s.state;
+        // 静音/扬声器以 manager 为事实来源同步:新通话重置后
+        // UI 不残留上一通的图标状态。
+        _muted = widget.manager.muted;
+        _speakerOn = widget.manager.speakerOn;
+      });
       if (s.state == CallState.active) {
         _durationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
           if (mounted) setState(() => _seconds++);
         });
       }
       if (s.state == CallState.ended) {
-        Future.delayed(const Duration(milliseconds: 600), () {
-          if (mounted && Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        });
+        _durationTimer?.cancel();
+        _durationTimer = null;
+        _scheduleEndedPop(0);
       }
     });
   }
@@ -55,6 +62,47 @@ class _CallPageState extends State<CallPage> {
     _sub?.cancel();
     _durationTimer?.cancel();
     super.dispose();
+  }
+
+  /// 通话结束自动返回:只 pop 自己这一页。旧版无条件 pop 栈顶,
+  /// 若结束时栈顶已是别的页面(来电页叠加、用户已打开其他页),
+  /// 会误弹别人的页面。自己不在栈顶时有限重试几次:glare 时
+  /// outgoing 页与 incoming 页可能叠两层,上层 pop 后下层也要
+  /// 能自己退出;重试耗尽则停,等用户返回键处理,不无限轮询。
+  void _scheduleEndedPop(int attempt) {
+    Future.delayed(
+        Duration(milliseconds: attempt == 0 ? 600 : 400), () {
+      if (!mounted || _popped) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) {
+        if (attempt < 5) _scheduleEndedPop(attempt + 1);
+        return;
+      }
+      final nav = Navigator.of(context);
+      if (nav.canPop()) {
+        _popped = true;
+        nav.pop();
+      }
+    });
+  }
+
+  /// 返回键处理:选挂断,不做最小化——当前没有悬浮窗/后台通话
+  /// 入口 UI,最小化会让通话无处可回、麦克风却还开着。挂断后
+  /// ended 事件走 _scheduleEndedPop 自动返回;已结束时直接 pop 本页。
+  void _onBackPressed() {
+    final m = widget.manager;
+    if (_state == CallState.ended || _state == CallState.idle) {
+      if (!_popped && Navigator.of(context).canPop()) {
+        _popped = true;
+        Navigator.of(context).pop();
+      }
+      return;
+    }
+    if (_state == CallState.incoming) {
+      unawaited(m.reject());
+    } else {
+      unawaited(m.hangUp());
+    }
   }
 
   String get _stateText => switch (_state) {
@@ -83,7 +131,12 @@ class _CallPageState extends State<CallPage> {
     final peer = m.peerId != null ? rtcManager?.engine.peerById(m.peerId!) : null;
     final title = peer?.deviceName ?? 'LittleLaw 通话';
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _onBackPressed();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
@@ -190,6 +243,7 @@ class _CallPageState extends State<CallPage> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

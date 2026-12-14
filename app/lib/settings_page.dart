@@ -56,11 +56,16 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late TextEditingController _iceCtrl;
+  // 急切初始化:_load 完成前离开页面时 dispose 无条件释放,
+  // 不依赖 _loaded 标志猜控制器是否已创建。
+  final _iceCtrl = TextEditingController();
   final _turnUserCtrl = TextEditingController();
   final _turnPassCtrl = TextEditingController();
   final _rendezvousCtrl = TextEditingController();
   bool _loaded = false;
+
+  /// 备份创建/恢复进行中:防连点重入(重复打包/重复覆盖恢复)。
+  bool _backupBusy = false;
   bool _rcConnected = false;
   bool _upnpEnabled = false;
   StreamSubscription? _rcSub;
@@ -80,7 +85,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void dispose() {
     _rcSub?.cancel();
-    if (_loaded) _iceCtrl.dispose();
+    _iceCtrl.dispose();
     _turnUserCtrl.dispose();
     _turnPassCtrl.dispose();
     _rendezvousCtrl.dispose();
@@ -89,9 +94,11 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _load() async {
     final prefs = await SharedPreferences.getInstance();
+    // 加载期间离开页面:控制器已 dispose,不再写入/setState。
+    if (!mounted) return;
     final servers = prefs.getStringList(SettingsPage._keyIceServers) ??
         WebRtcLinkManager.defaultIceServers;
-    _iceCtrl = TextEditingController(text: servers.join('\n'));
+    _iceCtrl.text = servers.join('\n');
     _turnUserCtrl.text = prefs.getString(SettingsPage._keyTurnUsername) ?? '';
     _turnPassCtrl.text = prefs.getString(SettingsPage._keyTurnCredential) ?? '';
     _rendezvousCtrl.text = prefs.getString(SettingsPage._keyRendezvousUrl) ?? '';
@@ -109,24 +116,26 @@ class _SettingsPageState extends State<SettingsPage> {
       showToast('至少保留一个 STUN 服务器', type: ToastType.error);
       return;
     }
+    // await 前捕获全部输入:保存期间离开页面控制器会被 dispose,
+    // 之后只能用捕获值;保存本身照常完成,不因离开而丢失。
+    final turnUser = _turnUserCtrl.text.trim();
+    final turnPass = _turnPassCtrl.text.trim();
+    final rendezvousUrl = _rendezvousCtrl.text.trim();
+    final upnpEnabled = _upnpEnabled;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(SettingsPage._keyIceServers, servers);
-    await prefs.setString(SettingsPage._keyTurnUsername, _turnUserCtrl.text.trim());
-    await prefs.setString(
-        SettingsPage._keyTurnCredential, _turnPassCtrl.text.trim());
-    await prefs.setString(
-        SettingsPage._keyRendezvousUrl, _rendezvousCtrl.text.trim());
-    await prefs.setBool(SettingsPage._keyUpnpEnabled, _upnpEnabled);
+    await prefs.setString(SettingsPage._keyTurnUsername, turnUser);
+    await prefs.setString(SettingsPage._keyTurnCredential, turnPass);
+    await prefs.setString(SettingsPage._keyRendezvousUrl, rendezvousUrl);
+    await prefs.setBool(SettingsPage._keyUpnpEnabled, upnpEnabled);
     widget.rtc.iceServers = servers;
     widget.rtc.configureTurn(
-        username: _turnUserCtrl.text.trim().isEmpty ? null : _turnUserCtrl.text.trim(),
-        credential:
-            _turnPassCtrl.text.trim().isEmpty ? null : _turnPassCtrl.text.trim());
+        username: turnUser.isEmpty ? null : turnUser,
+        credential: turnPass.isEmpty ? null : turnPass);
     // 通话与链路共用同一份 TURN 凭据(旧版通话侧拿不到,打洞失败即断)。
     callManager?.configureTurn(
-        username: _turnUserCtrl.text.trim().isEmpty ? null : _turnUserCtrl.text.trim(),
-        credential:
-            _turnPassCtrl.text.trim().isEmpty ? null : _turnPassCtrl.text.trim());
+        username: turnUser.isEmpty ? null : turnUser,
+        credential: turnPass.isEmpty ? null : turnPass);
     showToast('已保存,中转服务器与 UPnP 设置在下次启动生效', type: ToastType.success);
   }
 
@@ -246,15 +255,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 icon: Icons.backup_outlined,
                 title: '创建备份',
                 subtitle: '打包身份、配对与聊天记录,口令加密',
-                chevron: true,
-                onTap: _createBackup,
+                chevron: !_backupBusy,
+                trailing: _backupBusy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : null,
+                onTap: _backupBusy ? null : _createBackup,
               ),
               GlassRow(
                 icon: Icons.restore_outlined,
                 title: '恢复备份',
                 subtitle: '沿用原身份,好友无需重新配对',
-                chevron: true,
-                onTap: _restoreBackup,
+                chevron: !_backupBusy,
+                onTap: _backupBusy ? null : _restoreBackup,
               ),
             ],
           ),
@@ -267,40 +283,47 @@ class _SettingsPageState extends State<SettingsPage> {
   // ------------------------------------------------------------ 备份 / 恢复
 
   Future<void> _createBackup() async {
-    final pass = await _askPassphrase(confirm: true);
-    if (pass == null || pass.isEmpty) return;
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
     try {
+      final pass = await _askPassphrase(confirm: true);
+      if (pass == null || pass.isEmpty || !mounted) return;
       await BackupManager(widget.rtc.engine).createBackup(pass);
     } catch (e) {
       showToast('备份失败: $e', type: ToastType.error);
+    } finally {
+      _backupBusy = false;
+      if (mounted) setState(() {});
     }
   }
 
   Future<void> _restoreBackup() async {
-    final files = await FilePicker.pickFiles(type: FileType.any);
-    if (files.isEmpty) return;
-    final path = files.single.path;
-    if (path == null || !mounted) return;
-    final pass = await _askPassphrase(confirm: false);
-    if (pass == null || pass.isEmpty || !mounted) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('确认恢复?'),
-        content: const Text('当前设备上的身份、配对与聊天记录将被备份内容'
-            '完全覆盖,恢复完成后应用将退出,重新打开即生效。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('覆盖恢复')),
-        ],
-      ),
-    );
-    if (ok != true) return;
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
     try {
+      final files = await FilePicker.pickFiles(type: FileType.any);
+      if (files.isEmpty || !mounted) return;
+      final path = files.single.path;
+      if (path == null) return;
+      final pass = await _askPassphrase(confirm: false);
+      if (pass == null || pass.isEmpty || !mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('确认恢复?'),
+          content: const Text('当前设备上的身份、配对与聊天记录将被备份内容'
+              '完全覆盖,恢复完成后应用将退出,重新打开即生效。'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('覆盖恢复')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
       final restored =
           await BackupManager(widget.rtc.engine).restoreBackup(path, pass);
       if (restored) {
@@ -311,44 +334,121 @@ class _SettingsPageState extends State<SettingsPage> {
     } catch (e) {
       // 解密失败(口令错/文件坏)在这里兜底。
       showToast('恢复失败: $e', type: ToastType.error);
+    } finally {
+      _backupBusy = false;
+      if (mounted) setState(() {});
     }
   }
 
-  /// 口令输入对话框。[confirm] = true 时二次确认。
+  /// 口令输入对话框。[confirm] = true 时二次确认 + 长度校验,
+  /// 两次一致且 >= 6 字符才放行(旧版只有警告文案,输错一位
+  /// 备份就永远打不开)。恢复时不校验长度:旧备份口令可能更短。
   Future<String?> _askPassphrase({required bool confirm}) {
-    final ctrl = TextEditingController();
+    if (!mounted) return Future.value(null);
     return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(confirm ? '设置备份口令' : '输入备份口令'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: ctrl,
-              obscureText: true,
-              autofocus: true,
-              textInputAction: TextInputAction.done,
-              decoration: const InputDecoration(
-                  labelText: '口令(至少 6 个字符)'),
+      builder: (_) => _PassphraseDialog(confirm: confirm),
+    );
+  }
+}
+
+/// 备份口令对话框。控制器由自身 State 持有并在 dispose 释放:
+/// showDialog 的 Future 在 pop 时即完成、退场动画尚未结束,
+/// 在 await 后立刻 dispose 控制器会撞上仍挂载的 TextField。
+class _PassphraseDialog extends StatefulWidget {
+  const _PassphraseDialog({required this.confirm});
+  final bool confirm;
+
+  @override
+  State<_PassphraseDialog> createState() => _PassphraseDialogState();
+}
+
+class _PassphraseDialogState extends State<_PassphraseDialog> {
+  final _ctrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  String? _error;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    _confirmCtrl.dispose();
+    super.dispose();
+  }
+
+  void _clearError() {
+    if (_error != null) setState(() => _error = null);
+  }
+
+  void _submit() {
+    final pass = _ctrl.text;
+    if (pass.isEmpty) {
+      setState(() => _error = '请输入口令');
+      return;
+    }
+    if (widget.confirm && pass.length < 6) {
+      setState(() => _error = '口令至少 6 个字符');
+      return;
+    }
+    if (widget.confirm && pass != _confirmCtrl.text) {
+      setState(() => _error = '两次输入的口令不一致');
+      return;
+    }
+    Navigator.pop(context, pass);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: Text(widget.confirm ? '设置备份口令' : '输入备份口令'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _ctrl,
+            obscureText: true,
+            autofocus: true,
+            textInputAction:
+                widget.confirm ? TextInputAction.next : TextInputAction.done,
+            onChanged: (_) => _clearError(),
+            onSubmitted: widget.confirm ? null : (_) => _submit(),
+            decoration: InputDecoration(
+              labelText: widget.confirm ? '口令(至少 6 个字符)' : '口令',
             ),
-            if (confirm)
-              const Padding(
-                padding: EdgeInsets.only(top: 8),
-                child: Text('口令丢失将无法恢复备份,请务必牢记。',
-                    style: TextStyle(fontSize: 12, color: Colors.red)),
-              ),
+          ),
+          if (widget.confirm) ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _confirmCtrl,
+              obscureText: true,
+              textInputAction: TextInputAction.done,
+              onChanged: (_) => _clearError(),
+              onSubmitted: (_) => _submit(),
+              decoration: const InputDecoration(labelText: '再次输入口令'),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('口令丢失将无法恢复备份,请务必牢记。',
+                  style: TextStyle(fontSize: 12, color: Colors.red)),
+            ),
           ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text),
-              child: const Text('确定')),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(_error!,
+                    style: const TextStyle(fontSize: 12, color: Colors.red)),
+              ),
+            ),
         ],
       ),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消')),
+        FilledButton(onPressed: _submit, child: const Text('确定')),
+      ],
     );
   }
 }

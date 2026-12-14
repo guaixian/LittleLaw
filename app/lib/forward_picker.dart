@@ -98,29 +98,43 @@ class _ForwardSheet extends StatelessWidget {
           ? engine.groupById(target)?.name
           : engine.peerById(target)?.deviceName;
       showToast('已发送到 $name', type: ToastType.success);
-      // 发送后直达目标会话。桌面三栏外壳:嵌入面板由 _activeKey 驱动,
-      // 不再 push 全屏页(旧版覆盖三栏外壳,关闭后嵌入面板并非目标会话);
-      // 移动端 push 整页。
+      // 发送后直达目标会话,且绝不 popUntil 冲栈(旧版把源会话连同
+      // 草稿一起冲掉,返回也回不去):
+      //  - 桌面三栏:经 requestDesktopChat 让外壳切换 _activeKey,
+      //    嵌入面板直接换成目标会话,不 push 全屏页盖住三栏。
+      //    (源会话若正是嵌入面板,切换即卸载、草稿不保留——三栏
+      //    只有一个面板,无 chat_page 草稿持久化时无法兼得。)
+      //  - 移动端:在源会话之上 push 目标整页,返回即回源会话,
+      //    草稿/滚动原样保留。转发给当前会话本身则不重复 push。
+      if (isDesktopShell) {
+        requestDesktopChat(target, isGroup: isGroup);
+        return;
+      }
+      final targetKey = isGroup ? groupChatKey(target) : peerChatKey(target);
+      if (isChatActive(targetKey)) return;
       final nav = navigatorKey.currentState;
-      if (nav != null) {
-        nav.popUntil((route) => route.isFirst);
-        if (!isDesktopShell) {
-          if (isGroup) {
-            final group = engine.groupById(target);
-            if (group != null && engine.peers.isNotEmpty) {
-              nav.push(MaterialPageRoute(
-                builder: (_) => ChatPage(
-                    peer: engine.peers.first, engine: engine, group: group),
-              ));
-            }
-          } else {
-            final peer = engine.peerById(target);
-            if (peer != null) {
-              nav.push(MaterialPageRoute(
-                builder: (_) => ChatPage(peer: peer, engine: engine),
-              ));
-            }
-          }
+      if (nav == null) return;
+      if (isGroup) {
+        final group = engine.groupById(target);
+        if (group != null) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => ChatPage(
+                peer: peerForGroupChat(engine, group),
+                engine: engine,
+                group: group,
+              ),
+            ),
+          );
+        }
+      } else {
+        final peer = engine.peerById(target);
+        if (peer != null) {
+          nav.push(
+            MaterialPageRoute(
+              builder: (_) => ChatPage(peer: peer, engine: engine),
+            ),
+          );
         }
       }
     } catch (e) {

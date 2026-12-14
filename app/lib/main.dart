@@ -121,6 +121,10 @@ class _BootPageState extends State<BootPage> {
   String? _error;
   StreamSubscription<String>? _rcErrSub;
 
+  /// 来电页是否已在栈上:stateChanges 可能对同一通来电多次发
+  /// incoming,旧版每次都 push 一张通话页,叠成一摞。
+  bool _callPageOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -312,20 +316,24 @@ class _BootPageState extends State<BootPage> {
       callManager = calls;
       // 来电自动弹通话页(全屏呼入界面)。
       calls.stateChanges.listen((s) {
-        if (s.state == CallState.incoming) {
-          final nav = navigatorKey.currentState;
-          if (nav == null) return;
-          nav.push(
-            PageRouteBuilder(
-              opaque: false,
-              pageBuilder: (_, _, _) => CallPage(manager: calls),
-              fullscreenDialog: true,
-            ),
-          );
-        }
+        if (s.state != CallState.incoming || _callPageOpen) return;
+        final nav = navigatorKey.currentState;
+        if (nav == null) return;
+        _callPageOpen = true;
+        nav
+            .push(
+              PageRouteBuilder(
+                opaque: false,
+                settings: const RouteSettings(name: 'call'),
+                pageBuilder: (_, _, _) => CallPage(manager: calls),
+                fullscreenDialog: true,
+              ),
+            )
+            .whenComplete(() => _callPageOpen = false);
       });
       // 先换到主页,再叠加首次引导:顺序反了会被 pushReplacement
       // 连引导页一起替换掉(引导永远不出现)。
+      if (!mounted) return;
       Navigator.of(
         context,
       ).pushReplacement(MaterialPageRoute(builder: (_) => const HomeShell()));
@@ -334,7 +342,7 @@ class _BootPageState extends State<BootPage> {
       // 启动失败必须留下可诊断日志:仅显示在页面上会让远程/无显示器
       // 环境完全无法定位(例如发现层 UDP 绑定失败)。
       debugPrint('LittleLaw 引擎启动失败: $e');
-      setState(() => _error = e.toString());
+      if (mounted) setState(() => _error = e.toString());
     }
   }
 
@@ -400,6 +408,34 @@ class _BootPageState extends State<BootPage> {
 // ---------------------------------------------------------------------------
 
 StreamSubscription<PairRequestEvent>? _pairReqSub;
+
+/// 程序化关闭的对话框句柄(配对等待/更新进度)。
+///
+/// 旧版用 navigatorKey.currentState.pop() 关弹窗:pop 的是栈顶,
+/// 等待期间若来电页/配对请求弹窗压上来,关掉的就成了人家。
+/// 这里记住对话框自己的 context/route:是栈顶才 pop,被压住则
+/// removeRoute 只摘自己;closed 标记防重复关。
+class _DialogHandle {
+  BuildContext? _ctx;
+  bool closed = false;
+
+  /// 在 showDialog 的 builder 里调用,绑定对话框自己的 context。
+  void bind(BuildContext ctx) => _ctx = ctx;
+
+  void close() {
+    if (closed) return;
+    closed = true;
+    final ctx = _ctx;
+    if (ctx == null || !ctx.mounted) return;
+    final nav = Navigator.of(ctx);
+    final route = ModalRoute.of(ctx);
+    if (route == null || route.isCurrent) {
+      if (nav.canPop()) nav.pop();
+    } else {
+      nav.removeRoute(route);
+    }
+  }
+}
 
 /// 中转服务器错误提示节流(避免断网时刷屏)。
 DateTime? _lastRendezvousToast;
@@ -488,50 +524,51 @@ Future<void> startPairFlow(
   if (engine == null || ctx == null) return;
   final pin = engine.pinFor(device.info.certFingerprint);
   var cancelled = false;
+  final dialog = _DialogHandle();
   unawaited(
     showDialog<void>(
       context: ctx,
       barrierDismissible: false,
-      builder: (dctx) => PopScope(
-        canPop: false,
-        child: AlertDialog(
-          scrollable: true,
-          title: Text(
-            '与 ${device.info.deviceName} 配对',
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '等待对方同意…请核对 PIN:',
-                style: GlassText.body(GlassPalette.of(dctx)),
+      builder: (dctx) {
+        dialog.bind(dctx);
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
+            scrollable: true,
+            title: Text(
+              '与 ${device.info.deviceName} 配对',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '等待对方同意…请核对 PIN:',
+                  style: GlassText.body(GlassPalette.of(dctx)),
+                ),
+                const SizedBox(height: GlassSpace.md),
+                _pinBlockIn(dctx, pin),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () {
+                  cancelled = true;
+                  // 真正取消:B 侧挂起的请求被置为拒绝,双方都不入账。
+                  unawaited(engine.cancelPairRequest(device.info.deviceId));
+                  dialog.close();
+                },
+                child: const Text('取消'),
               ),
-              const SizedBox(height: GlassSpace.md),
-              _pinBlockIn(dctx, pin),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                cancelled = true;
-                // 真正取消:B 侧挂起的请求被置为拒绝,双方都不入账。
-                unawaited(engine.cancelPairRequest(device.info.deviceId));
-                Navigator.of(dctx).pop();
-              },
-              child: const Text('取消'),
-            ),
-          ],
-        ),
-      ),
-    ),
+        );
+      },
+    ).whenComplete(() => dialog.closed = true),
   );
   final result = await engine.requestPair(device);
-  final nav = navigatorKey.currentState;
-  if (nav != null && nav.canPop()) {
-    nav.pop(); // 关闭等待弹窗
-  }
+  dialog.close(); // 只关等待弹窗自己,不误 pop 期间压上来的来电页等
   if (cancelled) {
     // 竞态兜底:取消前对方恰好点了同意 → 静默解绑回滚,并提示。
     if (result.accepted) {
@@ -592,12 +629,10 @@ class _HomeShellState extends State<HomeShell> {
         duration: const Duration(seconds: 5),
       );
     });
-    // WebRTC 远程链路事件:
-    //  - 配对成功 → 配对页自己跳聊天页并立即 toast(不归这里管);
-    //  - 链路建立/断开(异步网络事件)→ 只 toast,并仅当用户不在该会话时
-    //    才 push 聊天页(旧版用 nav.context.widget 判断栈顶,永远不为
-    //    ChatPage,于是每次都 popUntil 根 + 重复 push,把用户正看的页面
-    //    和打开的弹窗一起冲掉)。
+    // WebRTC 远程链路事件:异步网络事件不抢导航。
+    // 旧版链路一建立就 push 聊天页,用户正看别的会话/弹窗/设置时
+    // 被硬拽走;现在只 toast 提示,列表在线状态与未读角标照常更新,
+    // 进不进会话由用户自己点。(配对成功后的跳转归配对页,不在此。)
     _rtcSub = rtcManager?.linkEvents.listen((e) {
       if (e.error != null) {
         showToast('远程应答处理失败: ${e.error}', type: ToastType.error);
@@ -609,13 +644,6 @@ class _HomeShellState extends State<HomeShell> {
         e.connected ? '远程链路已建立: $name' : '远程链路已断开: $name',
         type: e.connected ? ToastType.success : ToastType.info,
       );
-      if (e.connected && peer != null && activeChatKey != peer.deviceId) {
-        navigatorKey.currentState?.push(
-          MaterialPageRoute(
-            builder: (_) => ChatPage(peer: peer, engine: _engine!),
-          ),
-        );
-      }
     });
   }
 
@@ -630,9 +658,13 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     // 桌面端(宽屏):三栏外壳(图标栏 + 会话列表 + 聊天面板)。
-    // 宽度跨 850px 阈值时两棵子树 Offstage 共存而不是整棵替换——
-    // 旧版切换会把 AdaptiveHomeShell 的全部状态(打开的会话、草稿、
-    // 多选、录音态)整棵销毁。
+    // 两棵子树 Offstage 共存保状态(打开的会话/Tab/滚动),但 Offstage
+    // 只是不绘制:不可见壳里的嵌入 ChatPage 若继续挂载,会照常
+    // markRead 清未读、占用 activeChatKey 抑制通知。故把 visible
+    // 传给桌面壳,窄屏时它真正卸载 ChatPage(SizedBox 占位),
+    // 靠保留的 _activeKey 在恢复宽屏时重建;代价是该次跨阈值丢
+    // 嵌入草稿——无 ChatPage visible 标志时无法兼得(见 adaptive_shell)。
+    // 移动壳无嵌入 ChatPage(聊天是 push 的整页),Offstage 保活无此问题。
     final desktopPlatform =
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
@@ -642,7 +674,10 @@ class _HomeShellState extends State<HomeShell> {
       return Stack(
         children: [
           Offstage(offstage: wide, child: _mobileScaffold()),
-          Offstage(offstage: !wide, child: const AdaptiveHomeShell()),
+          Offstage(
+            offstage: !wide,
+            child: AdaptiveHomeShell(visible: wide),
+          ),
         ],
       );
     }
@@ -1205,8 +1240,11 @@ class _DevicesPageState extends State<DevicesPage> {
       chevron: true,
       onTap: () => Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) =>
-              ChatPage(peer: engine.peers.first, engine: engine, group: group),
+          builder: (_) => ChatPage(
+            peer: peerForGroupChat(engine, group),
+            engine: engine,
+            group: group,
+          ),
         ),
       ),
       minHeight: 64,
@@ -1324,7 +1362,7 @@ class _DevicesPageState extends State<DevicesPage> {
                   '已解除与 ${peer.deviceName} 的配对',
                   type: ToastType.success,
                 );
-                setState(() {});
+                if (mounted) setState(() {});
               },
               child: const Text('解除'),
             ),
@@ -1614,48 +1652,53 @@ class _ProfilePageState extends State<ProfilePage> {
     StateSetter? setDlg;
     var done = 0;
     var total = u.sizeBytes;
-    final nav = Navigator.of(context);
+    // 按对话框自己的 route 关闭:下载期间来电页等压上来时,
+    // 旧版 nav.pop() 会误关栈顶的来电页。
+    final dialog = _DialogHandle();
     unawaited(
       showDialog<void>(
         context: context,
         barrierDismissible: false,
-        builder: (dctx) => StatefulBuilder(
-          builder: (dctx, set) {
-            setDlg = set;
-            return AlertDialog(
-              title: const Text('正在下载更新'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  LinearProgressIndicator(
-                    value: total > 0 ? done / total : null,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '${(done / 1048576).toStringAsFixed(1)} / '
-                    '${(total / 1048576).toStringAsFixed(1)} MB',
-                    style: GlassText.caption(GlassPalette.of(dctx)),
-                  ),
-                ],
-              ),
-            );
-          },
-        ),
-      ),
+        builder: (dctx) {
+          dialog.bind(dctx);
+          return StatefulBuilder(
+            builder: (dctx, set) {
+              setDlg = set;
+              return AlertDialog(
+                title: const Text('正在下载更新'),
+                content: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    LinearProgressIndicator(
+                      value: total > 0 ? done / total : null,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${(done / 1048576).toStringAsFixed(1)} / '
+                      '${(total / 1048576).toStringAsFixed(1)} MB',
+                      style: GlassText.caption(GlassPalette.of(dctx)),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      ).whenComplete(() => dialog.closed = true),
     );
     try {
       final path = await Updater.download(u, _engine!.dataDir, (d, t) {
         done = d;
         total = t;
-        setDlg?.call(() {});
+        if (!dialog.closed) setDlg?.call(() {});
       });
+      dialog.close(); // 无论本页是否还在,进度框必须关掉,不泄漏在栈上
       if (!mounted) return;
-      nav.pop(); // 关进度弹窗
       await Updater.install(path);
       showToast('已开始安装,请按提示完成', type: ToastType.success);
     } catch (e) {
+      dialog.close();
       if (!mounted) return;
-      nav.pop();
       showToast('下载失败: $e', type: ToastType.error);
     }
   }
@@ -1839,7 +1882,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               original,
                               syncBytes: syncBytes,
                             );
-                            setState(() {});
+                            if (mounted) setState(() {});
                           }
                         } finally {
                           if (mounted) setState(() => _avatarBusy = false);
@@ -2148,9 +2191,10 @@ class _ProfilePageState extends State<ProfilePage> {
         ],
       ),
     );
+    ctrl.dispose();
     if (name != null && name.isNotEmpty) {
       await engine.renameDevice(name);
-      setState(() {});
+      if (mounted) setState(() {});
     }
   }
 }
