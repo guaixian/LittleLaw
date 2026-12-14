@@ -14,11 +14,11 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('主导航为首页、发现、联系人、设置，未读数只在首页入口', () {
+  test('主导航为联系人、发现、聊天、设置，未读数只在聊天入口', () {
     final items = mainNavItems(7);
-    expect(items.map((item) => item.label), ['首页', '发现', '联系人', '设置']);
-    expect(items.first.count, 7);
-    expect(items.skip(1).every((item) => item.count == 0), isTrue);
+    expect(items.map((item) => item.label), ['联系人', '发现', '聊天', '设置']);
+    expect(items[2].count, 7);
+    expect(items.where((item) => item.count != 0).length, 1);
     expect(items.any((item) => item.label == L10n.t('nav.connect')), isFalse);
   });
 
@@ -66,8 +66,8 @@ void main() {
         ),
       );
       await tester.pump();
-      // 首页顶部为个人卡(昵称),不再是「首页」大标题。
-      expect(find.text('Peer B'), findsOneWidget);
+      // 聊天列表顶栏标题为「聊天」,个人入口是左上头像。
+      expect(find.text(L10n.t('nav.chats')), findsOneWidget);
       expect(find.text(L10n.t('messages.emptyTitle')), findsOneWidget);
       await tester.tap(find.text(L10n.t('messages.openContacts')));
       expect(openedContacts, 1);
@@ -87,7 +87,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Peer A 同时出现在在线设备条与会话卡片。
+      // Peer A 出现在会话行。
       expect(find.text('Peer A'), findsWidgets);
       expect(find.text('latest hello'), findsOneWidget);
       expect(

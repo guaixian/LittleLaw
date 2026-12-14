@@ -22,15 +22,21 @@ class Skin {
   final Color accent;
 
   LinearGradient get gradient => LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [primary, accent],
-      );
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [primary, accent],
+  );
 }
 
 /// 内置皮肤:双色只出现在气泡/个人卡/主按钮与辉光,底色是极光冷调。
 class Skins {
-  /// 默认皮肤:极光蓝紫(2026 现代感);旧用户已存的皮肤 id 不受影响。
+  /// 默认皮肤:Telegram 蓝。旧皮肤保留可选;已存选择不受影响。
+  static const telegram = Skin(
+    id: 'telegram',
+    name: 'Telegram',
+    primary: Color(0xFF2AABEE),
+    accent: Color(0xFF229ED9),
+  );
   static const aurora = Skin(
     id: 'aurora',
     name: '极光',
@@ -74,10 +80,19 @@ class Skins {
     accent: Color(0xFF65A30D),
   );
 
-  static const all = [aurora, melon, soda, blueberry, grape, peach, forest];
+  static const all = [
+    telegram,
+    aurora,
+    melon,
+    soda,
+    blueberry,
+    grape,
+    peach,
+    forest,
+  ];
 
   static Skin byId(String? id) =>
-      all.firstWhere((s) => s.id == id, orElse: () => aurora);
+      all.firstWhere((s) => s.id == id, orElse: () => telegram);
 }
 
 /// 主题控制器:皮肤 + 明暗模式,持久化到本地。
@@ -85,7 +100,7 @@ class ThemeController extends ChangeNotifier {
   static const _keySkin = 'theme_skin';
   static const _keyMode = 'theme_mode';
 
-  Skin _skin = Skins.aurora;
+  Skin _skin = Skins.telegram;
   ThemeMode _mode = ThemeMode.system;
 
   Skin get skin => _skin;
@@ -140,19 +155,20 @@ class GlassThemeFactory {
     final base = ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: p.accent,
-        brightness: brightness,
-      ).copyWith(
-        primary: p.accent,
-        onPrimary: p.onAccent,
-        secondary: p.accentAlt,
-        surface: p.cardTop,
-        onSurface: p.textPrimary,
-        onSurfaceVariant: p.textSecondary,
-        outline: p.separator,
-        error: p.critical,
-      ),
+      colorScheme:
+          ColorScheme.fromSeed(
+            seedColor: p.accent,
+            brightness: brightness,
+          ).copyWith(
+            primary: p.accent,
+            onPrimary: p.onAccent,
+            secondary: p.accentAlt,
+            surface: p.cardTop,
+            onSurface: p.textPrimary,
+            onSurfaceVariant: p.textSecondary,
+            outline: p.separator,
+            error: p.critical,
+          ),
       splashFactory: NoSplash.splashFactory,
       scaffoldBackgroundColor: p.canvas,
       canvasColor: p.canvas,
@@ -206,11 +222,11 @@ class GlassThemeFactory {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: p.isDark ? const Color(0xFF2A2D38) : const Color(0xFF1F2129),
+        backgroundColor: p.isDark
+            ? const Color(0xFF2A2D38)
+            : const Color(0xFF1F2129),
         contentTextStyle: const TextStyle(fontSize: 14, color: Colors.white),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         insetPadding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       ),
       cardTheme: CardThemeData(
@@ -259,8 +275,10 @@ class GlassThemeFactory {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: p.fieldFill,
-        contentPadding:
-            const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 12,
+        ),
         hintStyle: GlassText.body(p).copyWith(color: p.textMuted),
         labelStyle: GlassText.label(p),
         border: OutlineInputBorder(
@@ -293,9 +311,7 @@ class GlassThemeFactory {
         color: p.cardTop,
         surfaceTintColor: Colors.transparent,
         elevation: 12,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         textStyle: GlassText.body(p),
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(
@@ -345,13 +361,13 @@ class SpringPageTransitionsBuilder extends PageTransitionsBuilder {
       begin: const Offset(1, 0),
       end: Offset.zero,
     ).animate(curved);
-    final parallax = Tween<Offset>(
-      begin: Offset.zero,
-      end: const Offset(-0.28, 0),
-    ).animate(CurvedAnimation(
-      parent: secondaryAnimation,
-      curve: const Cubic(0.32, 0.94, 0.42, 1),
-    ));
+    final parallax =
+        Tween<Offset>(begin: Offset.zero, end: const Offset(-0.28, 0)).animate(
+          CurvedAnimation(
+            parent: secondaryAnimation,
+            curve: const Cubic(0.32, 0.94, 0.42, 1),
+          ),
+        );
     return SlideTransition(
       position: parallax,
       child: SlideTransition(
