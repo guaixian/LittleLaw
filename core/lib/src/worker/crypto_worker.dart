@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart' hide Hmac;
 import 'package:cryptography/cryptography.dart';
 
 import '../crypto/ec_keys.dart' as ec;
+import '../native/native_crypto.dart';
 import 'worker_pool.dart';
 
 /// 密码学任务门面:决定走 worker 池还是主线程同步执行。
@@ -59,6 +60,13 @@ class CryptoWorker {
   }
 
   static Future<String> _sha256FileInline(String path) async {
+    if (NativeCrypto.available) {
+      try {
+        return hex.encode(NativeCrypto.sha256File(path));
+      } catch (_) {
+        // 回退 Dart 流式哈希。
+      }
+    }
     final acc = AccumulatorSink<Digest>();
     final input = sha256.startChunkedConversion(acc);
     await for (final chunk in File(path).openRead()) {
@@ -77,6 +85,18 @@ class CryptoWorker {
     List<int> aad = const [],
   }) async {
     Future<Uint8List> inline() async {
+      if (NativeCrypto.available) {
+        try {
+          return NativeCrypto.aesGcmEncrypt(
+            key: key,
+            nonce: nonce,
+            aad: aad,
+            plaintext: plaintext,
+          );
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       final box = await AesGcm.with256bits().encrypt(
         plaintext,
         secretKey: SecretKey(key),
@@ -110,6 +130,20 @@ class CryptoWorker {
     List<int> aad = const [],
   }) async {
     Future<Uint8List> inline() async {
+      if (NativeCrypto.available) {
+        try {
+          return NativeCrypto.aesGcmDecrypt(
+            key: key,
+            nonce: nonce,
+            aad: aad,
+            ctTag: cipherTextAndTag,
+          );
+        } on StateError catch (e) {
+          if (e.message == 'aes-gcm authentication failed') rethrow;
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       if (cipherTextAndTag.length < 16) {
         throw StateError('aes-gcm authentication failed');
       }
@@ -149,6 +183,18 @@ class CryptoWorker {
     int bits = 256,
   }) {
     Future<Uint8List> inline() async {
+      if (NativeCrypto.available) {
+        try {
+          return NativeCrypto.pbkdf2(
+            password: utf8Bytes(password),
+            salt: salt,
+            iterations: iterations,
+            outLen: bits ~/ 8,
+          );
+        } catch (_) {
+          // 回退 Dart 实现。
+        }
+      }
       final kdf = Pbkdf2(
         macAlgorithm: Hmac.sha256(),
         iterations: iterations,
@@ -176,13 +222,13 @@ class CryptoWorker {
   static Future<Uint8List> ecdsaSign(String keyPem, List<int> message) =>
       _withFallback(
         () => pool.ecdsaSign(keyPem, message),
-        () async => ec.ecdsaSignMessage(keyPem, message),
+        () async => _ecdsaSignInline(keyPem, message),
       );
 
   static Future<Uint8List> ecdsaSignDigest(String keyPem, List<int> digest32) =>
       _withFallback(
         () => pool.ecdsaSignDigest(keyPem, digest32),
-        () async => ec.ecdsaSignDigest(keyPem, digest32),
+        () async => _ecdsaSignDigestInline(keyPem, digest32),
       );
 
   static Future<bool> ecdsaVerify(
@@ -191,14 +237,64 @@ class CryptoWorker {
     List<int> sig64,
   ) => _withFallback(
     () => pool.ecdsaVerify(certDer, message, sig64),
-    () async => ec.ecdsaVerifyWithCertDer(certDer, message, sig64),
+    () async => _ecdsaVerifyInline(certDer, message, sig64),
   );
 
   static Future<Uint8List> ecdh(String keyPem, List<int> peerCertDer) =>
       _withFallback(
         () => pool.ecdh(keyPem, peerCertDer),
-        () async => ec.ecdhSharedSecret(keyPem, peerCertDer),
+        () async => _ecdhInline(keyPem, peerCertDer),
       );
+
+  static Uint8List _ecdsaSignInline(String keyPem, List<int> message) {
+    if (NativeCrypto.available) {
+      try {
+        return NativeCrypto.ecdsaSign(ec.privateScalar32(keyPem), message);
+      } catch (_) {}
+    }
+    return ec.ecdsaSignMessage(keyPem, message);
+  }
+
+  static Uint8List _ecdsaSignDigestInline(String keyPem, List<int> digest32) {
+    if (NativeCrypto.available) {
+      try {
+        return NativeCrypto.ecdsaSignDigest(
+          ec.privateScalar32(keyPem),
+          digest32,
+        );
+      } catch (_) {}
+    }
+    return ec.ecdsaSignDigest(keyPem, digest32);
+  }
+
+  static bool _ecdsaVerifyInline(
+    List<int> certDer,
+    List<int> message,
+    List<int> sig64,
+  ) {
+    if (NativeCrypto.available) {
+      try {
+        return NativeCrypto.ecdsaVerify(
+          ec.publicPoint65OfCertDer(certDer),
+          message,
+          sig64,
+        );
+      } catch (_) {}
+    }
+    return ec.ecdsaVerifyWithCertDer(certDer, message, sig64);
+  }
+
+  static Uint8List _ecdhInline(String keyPem, List<int> peerCertDer) {
+    if (NativeCrypto.available) {
+      try {
+        return NativeCrypto.ecdh(
+          ec.privateScalar32(keyPem),
+          ec.publicPoint65OfCertDer(peerCertDer),
+        );
+      } catch (_) {}
+    }
+    return ec.ecdhSharedSecret(keyPem, peerCertDer);
+  }
 
   static Future<void> shutdown() async {
     await _pool?.close();

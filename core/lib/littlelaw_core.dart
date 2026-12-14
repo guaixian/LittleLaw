@@ -87,6 +87,7 @@ export 'src/worker/worker_pool.dart'
         WorkerCancelledException,
         WorkerTaskException;
 export 'src/worker/crypto_worker.dart' show CryptoWorker;
+export 'src/native/native_crypto.dart' show NativeCrypto, nativeCryptoStatus;
 export 'src/worker/llbench.dart' show BenchResult, runLlBench;
 
 /// 引擎门面:Flutter UI 只与这个类交互。

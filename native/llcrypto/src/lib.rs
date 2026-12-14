@@ -1,0 +1,539 @@
+//! llcrypto: LittleLaw 原生密码学核心。
+//!
+//! 只做粗粒度整块 buffer 进出的 C ABI,算法全部来自 RustCrypto
+//! 审计过的 crate(sha2 / aes-gcm / pbkdf2 / hmac / p256 / getrandom),
+//! 本 crate 不自研任何密码算法,只做参数校验与 FFI 边界。
+//!
+//! 错误码:0 成功;1 验签不通过(仅 verify);负数错误:
+//! -1 参数无效(空指针/长度不对),-2 认证失败(GCM tag),
+//! -3 IO 错误,-4 密钥/点无效。
+//! 所有入口 catch_unwind,panic 不跨 FFI 边界。
+
+use std::ffi::CStr;
+use std::fs::File;
+use std::io::Read;
+use std::os::raw::{c_char, c_int};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::slice;
+
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Key, Nonce};
+use p256::ecdsa::{Signature, SigningKey, VerifyingKey};
+use p256::{PublicKey, SecretKey};
+use sha2::{Digest, Sha256};
+
+pub const LL_OK: c_int = 0;
+pub const LL_INVALID_SIGNATURE: c_int = 1;
+pub const LL_ERR_ARG: c_int = -1;
+pub const LL_ERR_AUTH: c_int = -2;
+pub const LL_ERR_IO: c_int = -3;
+pub const LL_ERR_KEY: c_int = -4;
+
+/// ABI 版本:Dart 侧据此判断绑定是否匹配,不匹配自动回退 Dart 实现。
+#[no_mangle]
+pub extern "C" fn ll_abi_version() -> u32 {
+    1
+}
+
+fn guard<F: FnOnce() -> c_int>(f: F) -> c_int {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(code) => code,
+        Err(_) => LL_ERR_ARG,
+    }
+}
+
+/// # Safety
+/// 调用方保证指针在长度范围内有效;len=0 时指针可为空。
+unsafe fn bytes<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    Some(slice::from_raw_parts(ptr, len))
+}
+
+/// # Safety
+/// 同上,out 须可写 len 字节。
+unsafe fn out_bytes<'a>(ptr: *mut u8, len: usize) -> Option<&'a mut [u8]> {
+    if len == 0 {
+        return Some(&mut []);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    Some(slice::from_raw_parts_mut(ptr, len))
+}
+
+/// SHA-256 整块哈希,out 32 字节。
+///
+/// # Safety
+/// data/out 指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_sha256(data: *const u8, len: usize, out: *mut u8) -> c_int {
+    guard(|| {
+        let (Some(data), Some(out)) = (bytes(data, len), out_bytes(out, 32)) else {
+            return LL_ERR_ARG;
+        };
+        out.copy_from_slice(&Sha256::digest(data));
+        LL_OK
+    })
+}
+
+/// SHA-256 文件流式哈希(64KiB 分块读,不整文件入内存),out 32 字节。
+/// path 为 UTF-8 NUL 结尾字符串。
+///
+/// # Safety
+/// path/out 指针须有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_sha256_file(path: *const c_char, out: *mut u8) -> c_int {
+    guard(|| {
+        if path.is_null() {
+            return LL_ERR_ARG;
+        }
+        let Some(out) = out_bytes(out, 32) else {
+            return LL_ERR_ARG;
+        };
+        let Ok(path) = CStr::from_ptr(path).to_str() else {
+            return LL_ERR_ARG;
+        };
+        let mut file = match File::open(path) {
+            Ok(f) => f,
+            Err(_) => return LL_ERR_IO,
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return LL_ERR_IO,
+            }
+        }
+        out.copy_from_slice(&hasher.finalize());
+        LL_OK
+    })
+}
+
+/// AES-256-GCM 加密:out 须容纳 pt_len+16 字节(密文||tag)。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_aes256_gcm_encrypt(
+    key: *const u8,
+    nonce: *const u8,
+    aad: *const u8,
+    aad_len: usize,
+    plaintext: *const u8,
+    pt_len: usize,
+    out: *mut u8,
+) -> c_int {
+    guard(|| {
+        let (Some(key), Some(nonce), Some(aad), Some(pt), Some(out)) = (
+            bytes(key, 32),
+            bytes(nonce, 12),
+            bytes(aad, aad_len),
+            bytes(plaintext, pt_len),
+            out_bytes(out, pt_len + 16),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(<[u8; 32]>::try_from(key).unwrap()));
+        match cipher.encrypt(
+            &Nonce::from(<[u8; 12]>::try_from(nonce).unwrap()),
+            Payload { msg: pt, aad },
+        ) {
+            Ok(ct) => {
+                out.copy_from_slice(&ct);
+                LL_OK
+            }
+            Err(_) => LL_ERR_AUTH,
+        }
+    })
+}
+
+/// AES-256-GCM 解密:输入密文||tag,out 须容纳 ct_tag_len-16 字节。
+/// tag 不符返回 LL_ERR_AUTH。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_aes256_gcm_decrypt(
+    key: *const u8,
+    nonce: *const u8,
+    aad: *const u8,
+    aad_len: usize,
+    ct_tag: *const u8,
+    ct_tag_len: usize,
+    out: *mut u8,
+) -> c_int {
+    guard(|| {
+        if ct_tag_len < 16 {
+            return LL_ERR_AUTH;
+        }
+        let (Some(key), Some(nonce), Some(aad), Some(ct), Some(out)) = (
+            bytes(key, 32),
+            bytes(nonce, 12),
+            bytes(aad, aad_len),
+            bytes(ct_tag, ct_tag_len),
+            out_bytes(out, ct_tag_len - 16),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(<[u8; 32]>::try_from(key).unwrap()));
+        match cipher.decrypt(
+            &Nonce::from(<[u8; 12]>::try_from(nonce).unwrap()),
+            Payload { msg: ct, aad },
+        ) {
+            Ok(pt) => {
+                out.copy_from_slice(&pt);
+                LL_OK
+            }
+            Err(_) => LL_ERR_AUTH,
+        }
+    })
+}
+
+/// PBKDF2-HMAC-SHA256 派生,out_len 字节输出。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_pbkdf2_hmac_sha256(
+    password: *const u8,
+    pw_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    iterations: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> c_int {
+    guard(|| {
+        if iterations == 0 {
+            return LL_ERR_ARG;
+        }
+        let (Some(pw), Some(salt), Some(out)) = (
+            bytes(password, pw_len),
+            bytes(salt, salt_len),
+            out_bytes(out, out_len),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pw, salt, iterations, out);
+        LL_OK
+    })
+}
+
+fn secret_from_scalar(scalar: &[u8]) -> Option<SecretKey> {
+    SecretKey::from_slice(scalar).ok()
+}
+
+fn public_from_sec1(pub65: &[u8]) -> Option<PublicKey> {
+    PublicKey::from_sec1_bytes(pub65).ok()
+}
+
+/// P-256 ECDH:私钥标量 32B + 对方未压缩公钥点 65B → 共享秘密 32B
+/// (与 pointycastle ECDHBasicAgreement 定长输出逐字节一致)。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_p256_ecdh(
+    priv_scalar: *const u8,
+    peer_pub65: *const u8,
+    out: *mut u8,
+) -> c_int {
+    guard(|| {
+        let (Some(priv_b), Some(pub_b), Some(out)) = (
+            bytes(priv_scalar, 32),
+            bytes(peer_pub65, 65),
+            out_bytes(out, 32),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let (Some(secret), Some(peer)) =
+            (secret_from_scalar(priv_b), public_from_sec1(pub_b))
+        else {
+            return LL_ERR_KEY;
+        };
+        let shared = p256::ecdh::diffie_hellman(
+            secret.to_nonzero_scalar(),
+            peer.as_affine(),
+        );
+        out.copy_from_slice(&shared.raw_secret_bytes());
+        LL_OK
+    })
+}
+
+/// ECDSA-P256 签名(SHA-256 内部哈希,RFC6979 确定性 k),out r||s 64B。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_p256_sign(
+    priv_scalar: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    out: *mut u8,
+) -> c_int {
+    guard(|| {
+        let (Some(priv_b), Some(msg), Some(out)) = (
+            bytes(priv_scalar, 32),
+            bytes(msg, msg_len),
+            out_bytes(out, 64),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let Ok(key) = SigningKey::from_slice(priv_b) else {
+            return LL_ERR_KEY;
+        };
+        use p256::ecdsa::signature::Signer;
+        let sig: Signature = key.sign(msg);
+        out.copy_from_slice(&sig.to_bytes());
+        LL_OK
+    })
+}
+
+/// ECDSA-P256 对 32B 摘要直接签名(不二次哈希),out r||s 64B。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_p256_sign_digest(
+    priv_scalar: *const u8,
+    digest32: *const u8,
+    out: *mut u8,
+) -> c_int {
+    guard(|| {
+        let (Some(priv_b), Some(digest), Some(out)) = (
+            bytes(priv_scalar, 32),
+            bytes(digest32, 32),
+            out_bytes(out, 64),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let Ok(key) = SigningKey::from_slice(priv_b) else {
+            return LL_ERR_KEY;
+        };
+        use p256::ecdsa::signature::hazmat::PrehashSigner;
+        match PrehashSigner::<Signature>::sign_prehash(&key, digest) {
+            Ok(sig) => {
+                out.copy_from_slice(&sig.to_bytes());
+                LL_OK
+            }
+            Err(_) => LL_ERR_KEY,
+        }
+    })
+}
+
+/// ECDSA-P256 验签(SHA-256):0 有效,1 无效,负数参数/密钥错误。
+///
+/// # Safety
+/// 所有指针须在各自长度内有效。
+#[no_mangle]
+pub unsafe extern "C" fn ll_p256_verify(
+    pub65: *const u8,
+    msg: *const u8,
+    msg_len: usize,
+    sig64: *const u8,
+) -> c_int {
+    guard(|| {
+        let (Some(pub_b), Some(msg), Some(sig_b)) = (
+            bytes(pub65, 65),
+            bytes(msg, msg_len),
+            bytes(sig64, 64),
+        ) else {
+            return LL_ERR_ARG;
+        };
+        let Ok(key) = VerifyingKey::from_sec1_bytes(pub_b) else {
+            return LL_ERR_KEY;
+        };
+        let Ok(sig) = Signature::from_slice(sig_b) else {
+            return LL_ERR_ARG;
+        };
+        use p256::ecdsa::signature::Verifier;
+        if key.verify(msg, &sig).is_ok() {
+            LL_OK
+        } else {
+            LL_INVALID_SIGNATURE
+        }
+    })
+}
+
+/// 安全随机字节(OS CSPRNG)。
+///
+/// # Safety
+/// out 须可写 len 字节。
+#[no_mangle]
+pub unsafe extern "C" fn ll_random_bytes(out: *mut u8, len: usize) -> c_int {
+    guard(|| {
+        let Some(out) = out_bytes(out, len) else {
+            return LL_ERR_ARG;
+        };
+        match getrandom::fill(out) {
+            Ok(()) => LL_OK,
+            Err(_) => LL_ERR_IO,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    #[test]
+    fn sha256_known_vector() {
+        // FIPS 180-4: SHA-256("abc")
+        let mut out = [0u8; 32];
+        let rc = unsafe { ll_sha256(b"abc".as_ptr(), 3, out.as_mut_ptr()) };
+        assert_eq!(rc, LL_OK);
+        assert_eq!(
+            hex(&out),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn aes_gcm_roundtrip_and_tamper() {
+        let key = [7u8; 32];
+        let nonce = [3u8; 12];
+        let aad = b"ctx";
+        let pt = b"hello littlelaw";
+        let mut ct = vec![0u8; pt.len() + 16];
+        let rc = unsafe {
+            ll_aes256_gcm_encrypt(
+                key.as_ptr(),
+                nonce.as_ptr(),
+                aad.as_ptr(),
+                aad.len(),
+                pt.as_ptr(),
+                pt.len(),
+                ct.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, LL_OK);
+        let mut back = vec![0u8; pt.len()];
+        let rc = unsafe {
+            ll_aes256_gcm_decrypt(
+                key.as_ptr(),
+                nonce.as_ptr(),
+                aad.as_ptr(),
+                aad.len(),
+                ct.as_ptr(),
+                ct.len(),
+                back.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, LL_OK);
+        assert_eq!(&back, pt);
+        ct[0] ^= 1;
+        let rc = unsafe {
+            ll_aes256_gcm_decrypt(
+                key.as_ptr(),
+                nonce.as_ptr(),
+                aad.as_ptr(),
+                aad.len(),
+                ct.as_ptr(),
+                ct.len(),
+                back.as_mut_ptr(),
+            )
+        };
+        assert_eq!(rc, LL_ERR_AUTH);
+    }
+
+    #[test]
+    fn pbkdf2_known_vector() {
+        // RFC 7914: PBKDF2-HMAC-SHA256("password","salt",1,32)
+        let mut out = [0u8; 32];
+        let rc = unsafe {
+            ll_pbkdf2_hmac_sha256(
+                b"password".as_ptr(),
+                8,
+                b"salt".as_ptr(),
+                4,
+                1,
+                out.as_mut_ptr(),
+                32,
+            )
+        };
+        assert_eq!(rc, LL_OK);
+        assert_eq!(
+            hex(&out),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+    }
+
+    #[test]
+    fn p256_ecdh_sign_verify() {
+        // 固定标量:1 与 2。公钥点由 p256 生成后走 ABI 往返。
+        let mut scalar_a = [0u8; 32];
+        scalar_a[31] = 1;
+        let mut scalar_b = [0u8; 32];
+        scalar_b[31] = 2;
+        let pub_a = SecretKey::from_slice(&scalar_a)
+            .unwrap()
+            .public_key()
+            .to_sec1_bytes();
+        let pub_b = SecretKey::from_slice(&scalar_b)
+            .unwrap()
+            .public_key()
+            .to_sec1_bytes();
+        assert_eq!(pub_a.len(), 65);
+        let (mut shared_a, mut shared_b) = ([0u8; 32], [0u8; 32]);
+        assert_eq!(
+            unsafe { ll_p256_ecdh(scalar_a.as_ptr(), pub_b.as_ptr(), shared_a.as_mut_ptr()) },
+            LL_OK
+        );
+        assert_eq!(
+            unsafe { ll_p256_ecdh(scalar_b.as_ptr(), pub_a.as_ptr(), shared_b.as_mut_ptr()) },
+            LL_OK
+        );
+        assert_eq!(shared_a, shared_b);
+        // 标量 1 的共享秘密 = 2*G 的 x 坐标(已知值)。
+        assert_eq!(
+            hex(&shared_a),
+            "7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978"
+        );
+
+        let msg = b"pair-confirm-v1|test";
+        let mut sig = [0u8; 64];
+        assert_eq!(
+            unsafe { ll_p256_sign(scalar_a.as_ptr(), msg.as_ptr(), msg.len(), sig.as_mut_ptr()) },
+            LL_OK
+        );
+        assert_eq!(
+            unsafe { ll_p256_verify(pub_a.as_ptr(), msg.as_ptr(), msg.len(), sig.as_ptr()) },
+            LL_OK
+        );
+        assert_eq!(
+            unsafe { ll_p256_verify(pub_b.as_ptr(), msg.as_ptr(), msg.len(), sig.as_ptr()) },
+            LL_INVALID_SIGNATURE
+        );
+        // 摘要签名往返:用 verify 的 prehash 等价路径在 Rust 侧核对。
+        let digest = Sha256::digest(msg);
+        let mut sig2 = [0u8; 64];
+        assert_eq!(
+            unsafe { ll_p256_sign_digest(scalar_a.as_ptr(), digest.as_ptr(), sig2.as_mut_ptr()) },
+            LL_OK
+        );
+        // RFC6979 确定性:同摘要签名应与消息签名一致。
+        assert_eq!(sig, sig2);
+    }
+
+    #[test]
+    fn random_and_arg_errors() {
+        let mut a = [0u8; 32];
+        let mut b = [0u8; 32];
+        assert_eq!(unsafe { ll_random_bytes(a.as_mut_ptr(), 32) }, LL_OK);
+        assert_eq!(unsafe { ll_random_bytes(b.as_mut_ptr(), 32) }, LL_OK);
+        assert_ne!(a, b);
+        assert_eq!(unsafe { ll_sha256(std::ptr::null(), 3, a.as_mut_ptr()) }, LL_ERR_ARG);
+        assert_eq!(ll_abi_version(), 1);
+    }
+}

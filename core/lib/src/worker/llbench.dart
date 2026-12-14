@@ -2,8 +2,13 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' hide Hmac;
+import 'package:cryptography/cryptography.dart';
+
 import '../crypto/backup_codec.dart';
+import '../crypto/ec_keys.dart' as ec;
 import '../identity/identity.dart';
+import '../native/native_crypto.dart';
 import 'crypto_worker.dart';
 import 'worker_pool.dart';
 
@@ -154,6 +159,87 @@ Future<List<BenchResult>> runLlBench({
         lag,
       ),
     );
+
+    // 原生 llcrypto vs Dart 同步实现对比(同数据、同轮数)。
+    results.add(
+      BenchResult('原生核心', nativeCryptoStatus(), 0, 0),
+    );
+    if (NativeCrypto.available) {
+      final data = Uint8List(8 * 1024 * 1024);
+      var (dartMs, _) = await _measure(() async {
+        sha256.convert(data);
+      });
+      var (nativeMs, _) = await _measure(() async {
+        NativeCrypto.sha256(data);
+      });
+      results.add(BenchResult(
+        '对比 SHA-256 8MiB',
+        'Dart ${dartMs}ms vs 原生 ${nativeMs}ms',
+        nativeMs,
+        0,
+      ));
+      (dartMs, _) = await _measure(() async {
+        await AesGcm.with256bits().encrypt(
+          data,
+          secretKey: SecretKey(Uint8List(32)),
+          nonce: Uint8List(12),
+        );
+      });
+      (nativeMs, _) = await _measure(() async {
+        NativeCrypto.aesGcmEncrypt(
+          key: Uint8List(32),
+          nonce: Uint8List(12),
+          plaintext: data,
+        );
+      });
+      results.add(BenchResult(
+        '对比 AES-GCM 8MiB',
+        'Dart ${dartMs}ms vs 原生 ${nativeMs}ms',
+        nativeMs,
+        0,
+      ));
+      (dartMs, _) = await _measure(() async {
+        final kdf = Pbkdf2(
+          macAlgorithm: Hmac.sha256(),
+          iterations: 100000,
+          bits: 256,
+        );
+        await kdf.deriveKeyFromPassword(
+          password: 'llbench',
+          nonce: Uint8List(16),
+        );
+      });
+      (nativeMs, _) = await _measure(() async {
+        NativeCrypto.pbkdf2(
+          password: utf8Bytes('llbench'),
+          salt: Uint8List(16),
+          iterations: 100000,
+        );
+      });
+      results.add(BenchResult(
+        '对比 PBKDF2 100k',
+        'Dart ${dartMs}ms vs 原生 ${nativeMs}ms',
+        nativeMs,
+        0,
+      ));
+      (dartMs, _) = await _measure(() async {
+        for (var i = 0; i < signRounds; i++) {
+          ec.ecdsaSignMessage(id.keyPem, msg);
+        }
+      });
+      final scalar = ec.privateScalar32(id.keyPem);
+      (nativeMs, _) = await _measure(() async {
+        for (var i = 0; i < signRounds; i++) {
+          NativeCrypto.ecdsaSign(scalar, msg);
+        }
+      });
+      results.add(BenchResult(
+        '对比 ECDSA 签名 x$signRounds',
+        'Dart ${dartMs}ms vs 原生 ${nativeMs}ms',
+        nativeMs,
+        0,
+      ));
+    }
 
     results.add(
       BenchResult(
