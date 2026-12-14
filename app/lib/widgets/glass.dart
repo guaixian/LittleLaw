@@ -1,8 +1,7 @@
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart'
-    show defaultTargetPlatform, kDebugMode, kIsWeb, TargetPlatform;
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
@@ -19,98 +18,20 @@ import '../theme/glass_tokens.dart';
 ///  * 不使用水波纹;按压只做 0.985 缩放 + 触感反馈。
 /// ---------------------------------------------------------------------------
 
-/// 页面背景:极光(aurora)——冷调蓝紫青渐变 + 四团光晕缓慢漂移,
-/// 玻璃卡浮在其上透出色彩。漂移周期 28s、幅度小,不抢内容;
-/// 降低特效/测试环境下静止(测试环境静止避免 pumpAndSettle 永不收敛)。
-class GlassBackground extends StatefulWidget {
+/// 页面背景:Telegram 式纯色底(浅灰分组底/深蓝灰),无渐变无光晕。
+/// 玻璃只出现在功能层(tab bar/导航/输入栏),内容区一律实色。
+class GlassBackground extends StatelessWidget {
   const GlassBackground({super.key, this.child, this.repaint = true});
 
   final Widget? child;
   final bool repaint;
 
   @override
-  State<GlassBackground> createState() => _GlassBackgroundState();
-}
-
-class _GlassBackgroundState extends State<GlassBackground>
-    with SingleTickerProviderStateMixin {
-  // debug(含 widget test)下静止:无限漂移动画会让 pumpAndSettle
-  // 永不收敛;profile/release 正常流动。
-  static const _animate = !kDebugMode;
-  late final AnimationController _drift = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 28),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final reduced = GlassEffectsScope.reducedOf(context) ||
-        MediaQuery.disableAnimationsOf(context);
-    if (reduced || !_animate) {
-      _drift.stop();
-    } else if (!_drift.isAnimating) {
-      _drift.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _drift.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    Widget bg = DecoratedBox(
-      decoration: BoxDecoration(gradient: p.backgroundGradient),
-      child: AnimatedBuilder(
-        animation: _drift,
-        builder: (context, child) {
-          final t = _drift.value * math.pi * 2;
-          Alignment drift(double x, double y, double phase, double amp) =>
-              Alignment(x + math.sin(t + phase) * amp,
-                  y + math.cos(t * 0.8 + phase) * amp);
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              _blob(p.blobBlue, drift(-1.05, -0.95, 0, 0.16), 0.92),
-              _blob(p.blobPurple, drift(1.15, -0.45, 2.1, 0.14), 0.82),
-              _blob(p.blobPink, drift(0.65, 1.15, 4.2, 0.15), 0.82),
-              _blob(
-                const Color(0xFF22D3EE).withValues(alpha: p.isDark ? 0.30 : 0.24),
-                drift(-0.85, 0.85, 1.2, 0.12),
-                0.8,
-              ),
-              ?child,
-            ],
-          );
-        },
-        child: widget.child,
-      ),
-    );
-    if (widget.repaint) bg = RepaintBoundary(child: bg);
+    Widget bg = ColoredBox(color: p.canvas, child: child);
+    if (repaint) bg = RepaintBoundary(child: bg);
     return bg;
-  }
-
-  Widget _blob(Color color, Alignment align, double scale) {
-    return Align(
-      alignment: align,
-      child: FractionallySizedBox(
-        widthFactor: scale,
-        heightFactor: scale,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(
-              colors: [color, color.withValues(alpha: 0)],
-              stops: const [0, 0.72],
-            ),
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -246,19 +167,6 @@ class GlassContainer extends StatelessWidget {
                 )
               : null,
         ),
-        // 顶部镜面高光:玻璃的标志性反光带,上缘亮、下渐隐。
-        foregroundDecoration: BoxDecoration(
-          borderRadius: br,
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Colors.white.withValues(alpha: p.isDark ? 0.10 : 0.34),
-              Colors.white.withValues(alpha: 0),
-            ],
-            stops: const [0, 0.42],
-          ),
-        ),
         child: child,
       );
       if (useBlur && clip) {
@@ -277,13 +185,8 @@ class GlassContainer extends StatelessWidget {
         ? [
             BoxShadow(
               color: p.cardShadowSoft,
-              blurRadius: 28,
-              offset: const Offset(0, 10),
-            ),
-            BoxShadow(
-              color: p.cardShadowTight,
-              blurRadius: 3,
-              offset: const Offset(0, 1),
+              blurRadius: useBlur ? 20 : 8,
+              offset: Offset(0, useBlur ? 6 : 1),
             ),
           ]
         : null;
@@ -491,10 +394,15 @@ class GlassRow extends StatelessWidget {
             height: 30,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: p.chipFill,
+              // Telegram 设置页:彩色方块 + 白图标;未指定颜色时灰底。
+              color: iconColor ?? p.chipFill,
               borderRadius: BorderRadius.circular(GlassRadius.iconBase),
             ),
-            child: Icon(icon, size: 18, color: iconFg),
+            child: Icon(
+              icon,
+              size: 18,
+              color: iconColor != null ? Colors.white : iconFg,
+            ),
           ),
           const SizedBox(width: GlassSpace.md),
         ],
@@ -509,8 +417,9 @@ class GlassRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 // 列表行标题 15 w600:旧版 bodyLarge 17 比聊天正文还大,
                 // 层级倒挂;调用方均为普通列表行,无依赖大字者。
-                style: GlassText.body(p)
-                    .copyWith(color: fg, fontWeight: FontWeight.w600),
+                style: GlassText.body(
+                  p,
+                ).copyWith(color: fg, fontWeight: FontWeight.w600),
               ),
               if (subtitle != null) ...[
                 const SizedBox(height: 2),
@@ -1092,7 +1001,12 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
           color: dark
               ? Colors.black.withValues(alpha: 0.10)
               : Colors.white.withValues(alpha: 0.06),
-          border: Border(bottom: BorderSide(color: Colors.white.withValues(alpha: p.isDark ? 0.12 : 0.5), width: 0.8)),
+          border: Border(
+            bottom: BorderSide(
+              color: Colors.white.withValues(alpha: p.isDark ? 0.12 : 0.5),
+              width: 0.8,
+            ),
+          ),
         ),
         child: Row(
           children: [
@@ -1104,8 +1018,9 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: IconButton(
-                        tooltip: MaterialLocalizations.of(context)
-                            .backButtonTooltip,
+                        tooltip: MaterialLocalizations.of(
+                          context,
+                        ).backButtonTooltip,
                         icon: Icon(
                           Icons.chevron_left_rounded,
                           size: 28,
@@ -1128,8 +1043,9 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
                             title!,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: GlassText.headline(p)
-                                .copyWith(color: fg, fontSize: 17),
+                            style: GlassText.headline(
+                              p,
+                            ).copyWith(color: fg, fontSize: 17),
                           )),
               ),
             ),
@@ -1225,10 +1141,9 @@ class GlassNavBar extends StatelessWidget {
                 const SizedBox(width: 7),
                 Text(
                   item.label,
-                  style: GlassText.label(p).copyWith(
-                    color: p.accent,
-                    fontWeight: FontWeight.w600,
-                  ),
+                  style: GlassText.label(
+                    p,
+                  ).copyWith(color: p.accent, fontWeight: FontWeight.w600),
                 ),
               ],
             ),
@@ -1248,32 +1163,19 @@ class GlassNavBar extends StatelessWidget {
             children: [
               // 选中滑块:弹簧曲线滑动(iOS 玻璃 tab 观感)。
               AnimatedPositioned(
-                duration: const Duration(milliseconds: 420),
-                curve: const Cubic(0.32, 1.25, 0.42, 1),
+                duration: const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
                 left: slot * index + 3,
                 top: 8,
                 width: slot - 6,
                 height: 46,
                 child: DecoratedBox(
                   decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        p.accent.withValues(alpha: 0.20),
-                        p.accentAlt.withValues(alpha: 0.20),
-                      ],
-                    ),
+                    // Telegram iOS:选中灰胶囊滑块,无辉光。
+                    color: p.isDark
+                        ? Colors.white.withValues(alpha: 0.14)
+                        : Colors.black.withValues(alpha: 0.07),
                     borderRadius: BorderRadius.circular(23),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.45),
-                      width: 0.8,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: p.accent.withValues(alpha: 0.28),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
                   ),
                 ),
               ),
@@ -1294,15 +1196,13 @@ class GlassNavBar extends StatelessWidget {
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
                               AnimatedScale(
-                                scale: i == index ? 1.08 : 1.0,
+                                scale: 1.0,
                                 duration: const Duration(milliseconds: 320),
                                 curve: const Cubic(0.32, 1.4, 0.42, 1),
                                 child: _GlassNavIcon(
                                   icon: items[i].icon,
                                   size: 22,
-                                  color: i == index
-                                      ? p.accent
-                                      : p.textSecondary,
+                                  color: i == index ? p.accent : p.textPrimary,
                                   count: items[i].count,
                                 ),
                               ),
@@ -1317,9 +1217,7 @@ class GlassNavBar extends StatelessWidget {
                                   fontWeight: i == index
                                       ? FontWeight.w600
                                       : FontWeight.w500,
-                                  color: i == index
-                                      ? p.accent
-                                      : p.textSecondary,
+                                  color: i == index ? p.accent : p.textPrimary,
                                 ),
                               ),
                             ],
@@ -1660,8 +1558,9 @@ class _GlassPopoverActionRow extends StatelessWidget {
                     action.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GlassText.label(p)
-                        .copyWith(color: fg, fontWeight: FontWeight.w500),
+                    style: GlassText.label(
+                      p,
+                    ).copyWith(color: fg, fontWeight: FontWeight.w500),
                   ),
                 ),
               ],
@@ -2093,7 +1992,8 @@ class GlassScaffold extends StatelessWidget {
     // 额外加 kToolbarHeight,否则实际导航栏会被状态栏和内容重复让位,
     // 在 iOS 刘海/灵动岛机型上出现重叠。
     return Scaffold(
-      backgroundColor: backgroundColor ?? (paintBackground ? p.canvas : Colors.transparent),
+      backgroundColor:
+          backgroundColor ?? (paintBackground ? p.canvas : Colors.transparent),
       resizeToAvoidBottomInset: resizeToAvoidBottomInset,
       extendBodyBehindAppBar: false,
       appBar:

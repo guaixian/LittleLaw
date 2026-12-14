@@ -768,6 +768,10 @@ class _HomeShellState extends State<HomeShell> {
       valueListenable: unreadCount,
       builder: (context, unread, _) {
         final items = mainNavItems(unread);
+        // Telegram 顺序(联系人/发现/聊天/设置)与页面下标的映射。
+        const navOrder = [2, 1, 0, 3];
+        final navIndex = navOrder.indexOf(_index);
+        void onNav(int i) => setState(() => _index = navOrder[i]);
 
         return Scaffold(
           backgroundColor: p.canvas,
@@ -805,8 +809,8 @@ class _HomeShellState extends State<HomeShell> {
                   top: mq.padding.top + GlassNavMetrics.topBarInset,
                   child: GlassTopTabBar(
                     items: items,
-                    index: _index,
-                    onChanged: (i) => setState(() => _index = i),
+                    index: navIndex,
+                    onChanged: onNav,
                   ),
                 )
               else
@@ -829,10 +833,10 @@ class _HomeShellState extends State<HomeShell> {
                     child: GlassNavBar(
                       key: ValueKey(_navShrunk),
                       items: items,
-                      index: _index,
+                      index: navIndex,
                       shrunk: _navShrunk,
                       onExpand: () => setState(() => _navShrunk = false),
-                      onChanged: (i) => setState(() => _index = i),
+                      onChanged: onNav,
                     ),
                   ),
                 ),
@@ -844,17 +848,18 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-/// 主导航：首页、发现、联系人、设置。连接功能并入发现页右上角「＋」。
+/// 主导航(Telegram 顺序):联系人、发现、聊天、设置。未读只在聊天。
+/// 页面下标映射见 _mobileScaffold 的 navOrder。
 List<GlassNavItem> mainNavItems(int unread) => [
   GlassNavItem(
-    icon: Icons.home_outlined,
-    label: L10n.t('nav.home'),
-    count: unread,
+    icon: Icons.person_outline_rounded,
+    label: L10n.t('nav.contacts'),
   ),
   GlassNavItem(icon: Icons.explore_outlined, label: L10n.t('nav.discovery')),
   GlassNavItem(
-    icon: Icons.people_outline_rounded,
-    label: L10n.t('nav.contacts'),
+    icon: Icons.chat_bubble_outline_rounded,
+    label: L10n.t('nav.chats'),
+    count: unread,
   ),
   GlassNavItem(icon: Icons.settings_outlined, label: L10n.t('nav.settings')),
 ];
@@ -1223,8 +1228,9 @@ class _DevicesPageState extends State<DevicesPage> {
                           engine.identity.deviceName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: GlassText.title3(p)
-                              .copyWith(color: p.onAccent),
+                          style: GlassText.title3(
+                            p,
+                          ).copyWith(color: p.onAccent),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -1603,17 +1609,18 @@ class ConnectPage extends StatelessWidget {
         title: L10n.t('connect.hotspot'),
         subtitle: L10n.t('connect.hotspotSub'),
         color: p.serious,
-        onTap: () =>
-            Navigator.of(context)
-                .push(MaterialPageRoute(builder: (_) => const HotspotPage())),
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const HotspotPage())),
       ),
       _ConnectItem(
         icon: Icons.travel_explore_rounded,
         title: L10n.t('connect.remote'),
         subtitle: L10n.t('connect.remoteSub'),
         color: p.warn,
-        onTap: () => Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
       ),
     ];
 
@@ -2164,8 +2171,9 @@ class _ProfilePageState extends State<ProfilePage> {
                       '${engine.identity.deviceModel}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GlassText.caption(p)
-                          .copyWith(color: p.onAccent.withValues(alpha: 0.78)),
+                      style: GlassText.caption(
+                        p,
+                      ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
                     ),
                     if (ProfilePrefs.signature.value.isNotEmpty) ...[
                       const SizedBox(height: 3),
@@ -2206,8 +2214,9 @@ class _ProfilePageState extends State<ProfilePage> {
           width: 64,
           child: Text(
             label,
-            style: GlassText.caption2(p)
-                .copyWith(color: p.onAccent.withValues(alpha: 0.72)),
+            style: GlassText.caption2(
+              p,
+            ).copyWith(color: p.onAccent.withValues(alpha: 0.72)),
           ),
         ),
         Expanded(
@@ -2256,7 +2265,8 @@ class _ProfilePageState extends State<ProfilePage> {
             Row(
               children: [
                 _wallTile(sheetContext, null, '默认'),
-                for (final w in wallpaperPack) _wallTile(sheetContext, w, w.name),
+                for (final w in wallpaperPack)
+                  _wallTile(sheetContext, w, w.name),
               ],
             ),
           ],
