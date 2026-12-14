@@ -283,6 +283,9 @@ class WebRtcLinkManager {
       pc = await createPeerConnection(_rtcConfig())
           .timeout(const Duration(seconds: 10));
       _rendezvousAnswerers[peerId] = pc;
+      // 本地别名:pc 是可空捕获变量,闭包内无法类型提升,
+      // 用非空别名消除 unnecessary_non_null_assertion 且更安全。
+      final pcLocal = pc;
 
       // Trickle ICE:answer 秒发,候选边收集边批量补发。
       final trickle = <String>[];
@@ -298,24 +301,24 @@ class WebRtcLinkManager {
         } catch (_) {}
       }
 
-      pc.onIceCandidate = (c) {
+      pcLocal.onIceCandidate = (c) {
         if (c.candidate != null && c.candidate!.isNotEmpty) {
           trickle.add(jsonEncode(c.toMap()));
         }
       };
-      pc.onIceGatheringState = (s) {
+      pcLocal.onIceGatheringState = (s) {
         if (s == RTCIceGatheringState.RTCIceGatheringStateComplete) {
           unawaited(flush());
           flushTimer?.cancel();
         }
       };
-      pc.onDataChannel = (dc) {
+      pcLocal.onDataChannel = (dc) {
         flushTimer?.cancel();
         timeoutTimer?.cancel();
         _rendezvousAnswerers.remove(peerId);
         // 缓冲的早到候选补投到 pc(旧版直接丢弃)。
-        unawaited(_flushEarlyIce(peerId, pc!));
-        _armChannel(dc, pc!, peer);
+        unawaited(_flushEarlyIce(peerId, pcLocal));
+        _armChannel(dc, pcLocal, peer);
       };
       // 建连失败/对端放弃:30s 后释放 pc 与定时器(旧版只删本地 SDP
       // 失败分支,失败/放弃的 pc 与 250ms 定时器会永久泄漏)。
@@ -477,7 +480,7 @@ class WebRtcLinkManager {
       throw StateError('没有进行中的邀请,请先"创建邀请"');
     }
     // 入账(校验令牌回显,失败抛异常)。
-    final peer = engine.acceptRemoteAnswer(blob);
+    final peer = await engine.acceptRemoteAnswerAsync(blob);
     lastPairedPeer = peer;
 
     if (blob.hasRtc) {
@@ -514,7 +517,7 @@ class WebRtcLinkManager {
   Future<String> joinInvite(String blobText) async {
     final blob = OobBlob.decode(blobText);
     if (!blob.isOffer) throw ArgumentError('这是应答包,请使用"粘贴应答"');
-    final peer = engine.acceptRemoteOffer(blob); // 入账(带外信任锚)
+    final peer = await engine.acceptRemoteOfferAsync(blob); // 入账(带外信任锚)
     lastPairedPeer = peer;
 
     if (!blob.hasRtc) {

@@ -79,6 +79,15 @@ export 'src/generated/littlelaw.pb.dart'
         ReactionUpdate;
 export 'src/transport/auth.dart' show Auth;
 export 'src/transfer/transfer.dart' show TransferProgress;
+export 'src/worker/worker_pool.dart'
+    show
+        WorkerPool,
+        WorkerJob,
+        WorkerQueueFullException,
+        WorkerCancelledException,
+        WorkerTaskException;
+export 'src/worker/crypto_worker.dart' show CryptoWorker;
+export 'src/worker/llbench.dart' show BenchResult, runLlBench;
 
 /// 引擎门面:Flutter UI 只与这个类交互。
 class LittleLawEngine {
@@ -459,8 +468,16 @@ class LittleLawEngine {
   /// (受邀方)应用 offer 引导包,完成配对入账。
   Peer acceptRemoteOffer(OobBlob blob) => pairing.acceptRemoteOffer(blob);
 
+  /// 异步版(ECDH 走 worker 池):生产路径用这个。
+  Future<Peer> acceptRemoteOfferAsync(OobBlob blob) =>
+      pairing.acceptRemoteOfferAsync(blob);
+
   /// (邀请方)应用 answer 引导包(校验令牌回显),完成配对入账。
   Peer acceptRemoteAnswer(OobBlob blob) => pairing.acceptRemoteAnswer(blob);
+
+  /// 异步版(ECDH 走 worker 池):生产路径用这个。
+  Future<Peer> acceptRemoteAnswerAsync(OobBlob blob) =>
+      pairing.acceptRemoteAnswerAsync(blob);
 
   /// 放弃进行中的邀请。
   void cancelRemoteOffer() => pairing.cancelRemoteOffer();

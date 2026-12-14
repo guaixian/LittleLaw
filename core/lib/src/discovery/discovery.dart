@@ -96,6 +96,15 @@ class DiscoveryService {
   bool Function()? expectTraffic;
 
   final _devices = <String, DiscoveredDevice>{};
+
+  /// 验签串行链:验签走 worker 池后仍保持报文处理顺序
+  /// (重放判定依赖 ts 单调,乱序会误杀/误放)。
+  Future<void> _datagramChain = Future.value();
+  int _datagramPending = 0;
+
+  /// 未认证报文排队上限:UDP 洪泛时丢弃超出部分,
+  /// 不让验签队列成为 DoS 放大器(合法宣告 3s 一次,64 绰绰有余)。
+  static const _maxPendingDatagrams = 64;
   final _lastPacketTimestampMs = <String, int>{};
   final _replyCache = <String, int>{};
   bool _scanning = false;
@@ -394,7 +403,7 @@ class DiscoveryService {
 
   // ------------------------------------------------------------ 发送
 
-  Uint8List _buildPacket() {
+  Future<Uint8List> _buildPacket() async {
     final ts = DateTime.now().millisecondsSinceEpoch;
     // 精简披露:宣告只带配对必需字段。platform/deviceModel 属于隐私元数据,
     // 仅在配对(经 TLS 的 requestPair)或已成为可信设备后交换。
@@ -413,7 +422,7 @@ class DiscoveryService {
       device: device,
       certDer: Uint8List.fromList(Identity.derOfCertPem(identity.certPem)),
       // 签名覆盖 timestamp + 全部 DeviceInfo:改任何字段即失效。
-      signature: identity.signMessage(
+      signature: await identity.signMessageAsync(
         _announceMessage(ts, device.writeToBuffer()),
       ),
     );
@@ -430,7 +439,7 @@ class DiscoveryService {
   Future<void> _announce() async {
     final socket = await _ensureSendSocket();
     if (socket == null) return;
-    final data = _buildPacket();
+    final data = await _buildPacket();
 
     if (!_unicastOnly) {
       // 1) 组播
@@ -471,7 +480,7 @@ class DiscoveryService {
     _scanning = true;
     final generation = ++_scanGeneration;
     try {
-      final data = _buildPacket();
+      final data = await _buildPacket();
       final ranges = await _localScanRanges();
       if (!identical(receiver, _socket)) return;
       for (final (base, hostBits) in ranges) {
@@ -706,7 +715,20 @@ class DiscoveryService {
       while (true) {
         final dg = source.receive();
         if (dg == null) break;
-        _handleDatagram(dg.data, dg.address.address, dg.port);
+        if (_datagramPending >= _maxPendingDatagrams) continue;
+        _datagramPending++;
+        final data = dg.data;
+        final host = dg.address.address;
+        final srcPort = dg.port;
+        _datagramChain = _datagramChain.then((_) async {
+          try {
+            await _handleDatagram(data, host, srcPort);
+          } catch (_) {
+            // 单个报文处理异常不毒化串行链。
+          } finally {
+            _datagramPending--;
+          }
+        });
       }
     } catch (_) {
       // 子网单播扫描不可达地址时，Windows/macOS 都可能把 ICMP
@@ -716,7 +738,7 @@ class DiscoveryService {
     }
   }
 
-  void _handleDatagram(Uint8List data, String host, int srcPort) {
+  Future<void> _handleDatagram(Uint8List data, String host, int srcPort) async {
     if (_controller.isClosed) return; // 已销毁
     pb.DiscoveryPacket packet;
     try {
@@ -746,7 +768,13 @@ class DiscoveryService {
     if (existing != null && existing.info.certFingerprint != certFpr) return;
     // ECDSA 覆盖 timestamp + 全部 DeviceInfo:改任何字段即失效。
     final msg = _announceMessage(ts, packet.device.writeToBuffer());
-    if (!Identity.verifyWithCertDer(certDer, msg, packet.signature)) return;
+    if (!await Identity.verifyWithCertDerAsync(
+      certDer,
+      msg,
+      packet.signature,
+    )) {
+      return;
+    }
     // 同一签名报文可能经组播、广播、扫描重复到达,只处理一次;旧报文
     // 也不能刷新在线状态。不要要求两端 wall-clock 相同(热点常无 NTP)。
     final lastTimestamp = _lastPacketTimestampMs[id];
@@ -774,7 +802,7 @@ class DiscoveryService {
     if (now - lastReply > announceInterval.inMilliseconds) {
       _replyCache[replyKey] = now;
       try {
-        _sendSocket?.send(_buildPacket(), InternetAddress(host), srcPort);
+        _sendSocket?.send(await _buildPacket(), InternetAddress(host), srcPort);
       } catch (_) {}
     }
   }
@@ -799,7 +827,7 @@ class DiscoveryService {
     try {
       final sender = await _ensureSendSocket();
       sender?.send(
-        _buildPacket(),
+        await _buildPacket(),
         InternetAddress(host),
         port ?? discoveryPort,
       );

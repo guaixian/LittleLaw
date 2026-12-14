@@ -1,12 +1,13 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:basic_utils/basic_utils.dart';
 import 'package:crypto/crypto.dart';
-import 'package:pointycastle/export.dart';
 import 'package:uuid/uuid.dart';
+
+import '../crypto/ec_keys.dart' as ec;
+import '../worker/crypto_worker.dart';
 
 /// 设备身份:首次启动生成,终身不变。
 ///
@@ -51,8 +52,11 @@ class Identity {
   /// [deviceName] 用户自定义名;缺省按 "平台-型号" 生成。
   /// [deviceModel] 应用层采集的机型;缺省回退主机名。老身份文件缺字段时
   /// 自动补写(型号为空则后续启动再补)。
-  static Future<Identity> loadOrCreate(String dataDir,
-      {String? deviceName, String? deviceModel}) async {
+  static Future<Identity> loadOrCreate(
+    String dataDir, {
+    String? deviceName,
+    String? deviceModel,
+  }) async {
     final dir = Directory(dataDir);
     await dir.create(recursive: true);
 
@@ -135,8 +139,10 @@ class Identity {
     // 顺序:证书 → 私钥 → meta(meta 是完整性标记,最后落位)。
     await _atomicWrite(certFile, certPem);
     await _atomicWrite(keyFile, keyPem);
-    await _atomicWrite(metaFile, jsonEncode(
-        {'deviceId': id, 'deviceName': name, 'deviceModel': model}));
+    await _atomicWrite(
+      metaFile,
+      jsonEncode({'deviceId': id, 'deviceName': name, 'deviceModel': model}),
+    );
 
     return Identity._(
       deviceId: id,
@@ -166,24 +172,24 @@ class Identity {
     } catch (_) {}
     if (deviceId.isEmpty) {
       throw const FileSystemException(
-          'identity meta lost and cert CN unreadable; '
-          'explicit recovery required');
+        'identity meta lost and cert CN unreadable; '
+        'explicit recovery required',
+      );
     }
-    return {
-      'deviceId': deviceId,
-      'deviceName': '已恢复设备',
-      'deviceModel': '',
-    };
+    return {'deviceId': deviceId, 'deviceName': '已恢复设备', 'deviceModel': ''};
   }
 
   /// 持久化改名(只覆盖名称,型号不变)。
   Future<void> rename(String dataDir, String newName) async {
     deviceName = newName;
-    await _atomicWrite(File('$dataDir/$_metaFile'), jsonEncode({
-      'deviceId': deviceId,
-      'deviceName': newName,
-      'deviceModel': deviceModel,
-    }));
+    await _atomicWrite(
+      File('$dataDir/$_metaFile'),
+      jsonEncode({
+        'deviceId': deviceId,
+        'deviceName': newName,
+        'deviceModel': deviceModel,
+      }),
+    );
   }
 
   /// 从 PEM 计算指纹:剥头尾 → base64 解码 DER → SHA-256 → hex。
@@ -201,95 +207,37 @@ class Identity {
   }
 
   /// 从证书 DER 提取 EC 公钥(ECDH 密钥派生用)。失败抛异常。
-  static ECPublicKey ecPublicKeyOfCertDer(List<int> certDer) {
-    final b64 = base64Encode(certDer);
-    final pem = '-----BEGIN CERTIFICATE-----\n$b64\n'
-        '-----END CERTIFICATE-----\n';
-    final parsed = X509Utils.x509CertificateFromPem(pem);
-    final spkiHex = parsed.tbsCertificate?.subjectPublicKeyInfo.bytes;
-    if (spkiHex == null || spkiHex.isEmpty) {
-      throw const FormatException('cert has no SPKI');
-    }
-    final spki = Uint8List.fromList([
-      for (var i = 0; i + 1 < spkiHex.length; i += 2)
-        int.parse(spkiHex.substring(i, i + 2), radix: 16)
-    ]);
-    return CryptoUtils.ecPublicKeyFromDerBytes(spki);
-  }
+  static ECPublicKey ecPublicKeyOfCertDer(List<int> certDer) =>
+      ec.ecPublicKeyOfCertDer(certDer);
 
   /// 私钥 PEM → ECPrivateKey。
   static ECPrivateKey ecPrivateKeyOfPem(String keyPem) =>
-      CryptoUtils.ecPrivateKeyFromPem(keyPem);
+      ec.ecPrivateKeyOfPem(keyPem);
 
   // ------------------------------------------------------------ 签名/验签
 
   /// 用身份私钥对消息做 ECDSA-P256(SHA-256) 签名,返回 r||s 各 32 字节。
   /// 用于发现层宣告报文签名(防伪造/防重放)。
-  Uint8List signMessage(List<int> message) {
-    final priv = CryptoUtils.ecPrivateKeyFromPem(keyPem);
-    // pointycastle 无默认随机源,必须显式注入。
-    final rng = math.Random.secure();
-    final seed =
-        Uint8List.fromList(List<int>.generate(32, (_) => rng.nextInt(256)));
-    final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
-      ..init(
-          true, ParametersWithRandom(PrivateKeyParameter<ECPrivateKey>(priv),
-              FortunaRandom()..seed(KeyParameter(seed))));
-    final sig = signer.generateSignature(Uint8List.fromList(message))
-        as ECSignature;
-    final out = Uint8List(64);
-    out.setRange(0, 32, _fixed32(sig.r));
-    out.setRange(32, 64, _fixed32(sig.s));
-    return out;
-  }
+  Uint8List signMessage(List<int> message) =>
+      ec.ecdsaSignMessage(keyPem, message);
 
-  static Uint8List _fixed32(BigInt v) {
-    var hex = v.toRadixString(16);
-    if (hex.length.isOdd) hex = '0$hex';
-    final raw = Uint8List.fromList(
-        List<int>.generate(hex.length ~/ 2,
-            (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16)));
-    final out = Uint8List(32);
-    out.setRange(32 - raw.length, 32, raw);
-    return out;
-  }
+  /// 异步签名(worker 池):生产路径用这个,主线程不阻塞 12ms 级。
+  Future<Uint8List> signMessageAsync(List<int> message) =>
+      CryptoWorker.ecdsaSign(keyPem, message);
 
   /// 用证书公钥验证 ECDSA 签名(r||s 64B)。
   static bool verifyWithCertDer(
-      List<int> certDer, List<int> message, List<int> sig64) {
-    if (sig64.length != 64 || certDer.isEmpty) return false;
-    try {
-      final b64 = base64Encode(certDer);
-      final pem = '-----BEGIN CERTIFICATE-----\n$b64\n'
-          '-----END CERTIFICATE-----\n';
-      final parsed = X509Utils.x509CertificateFromPem(pem);
-      // subjectPublicKeyInfo.bytes 是 SPKI 的 hex 字符串(basic_utils 的
-      // 内部约定),转回 DER 再取公钥。
-      final spkiHex = parsed.tbsCertificate?.subjectPublicKeyInfo.bytes;
-      if (spkiHex == null || spkiHex.isEmpty) return false;
-      final spki = Uint8List.fromList([
-        for (var i = 0; i + 1 < spkiHex.length; i += 2)
-          int.parse(spkiHex.substring(i, i + 2), radix: 16)
-      ]);
-      final pub = CryptoUtils.ecPublicKeyFromDerBytes(spki);
-      final r = _bigFromBytes(sig64.sublist(0, 32));
-      final s = _bigFromBytes(sig64.sublist(32));
-      final signer = ECDSASigner(SHA256Digest(), HMac(SHA256Digest(), 64))
-        ..init(false, PublicKeyParameter<ECPublicKey>(pub));
-      return signer.verifySignature(
-          Uint8List.fromList(message), ECSignature(r, s));
-    } catch (_) {
-      return false;
-    }
-  }
+    List<int> certDer,
+    List<int> message,
+    List<int> sig64,
+  ) => ec.ecdsaVerifyWithCertDer(certDer, message, sig64);
 
-  static BigInt _bigFromBytes(List<int> bytes) {
-    var v = BigInt.zero;
-    for (final b in bytes) {
-      v = (v << 8) | BigInt.from(b);
-    }
-    return v;
-  }
+  /// 异步验签(worker 池)。
+  static Future<bool> verifyWithCertDerAsync(
+    List<int> certDer,
+    List<int> message,
+    List<int> sig64,
+  ) => CryptoWorker.ecdsaVerify(certDer, message, sig64);
 
   /// 短认证串(SAS):双方各自对两个指纹排序后哈希取 6 位数字。
   /// 不经网络传输,肉眼核对即绑定双方真实证书,主动中间人必现形。
@@ -298,7 +246,8 @@ class Identity {
     final digest = sha256
         .convert(utf8.encode('littlelaw-sas-v1:${parts[0]}:${parts[1]}'))
         .bytes;
-    final n = ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) &
+    final n =
+        ((digest[0] << 24) | (digest[1] << 16) | (digest[2] << 8) | digest[3]) &
         0x7fffffff;
     return (n % 1000000).toString().padLeft(6, '0');
   }

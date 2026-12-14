@@ -5,7 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:cryptography/cryptography.dart';
+import '../worker/crypto_worker.dart';
 
 /// 文件落盘加密:收到的图片/视频/语音/文件以密文形式存放在收件目录,
 /// 防止文件被直接拷走(共享目录、网盘同步、备份泄露等场景)。
@@ -24,7 +24,7 @@ import 'package:cryptography/cryptography.dart';
 /// 注意:这是"文件级加密",主密钥与密文同目录存放,防的是文件本体外流,
 /// 全盘保护仍应依赖 BitLocker/FileVault 等系统级加密(README 有说明)。
 class FileVault {
-  FileVault._(this._key, this.cacheDir);
+  FileVault._(this._keyBytes, this.cacheDir);
 
   static const _magic = [0x4C, 0x4C, 0x46]; // "LLF"
   static const _version1 = 1;
@@ -33,9 +33,8 @@ class FileVault {
   static const _tagLen = 16;
   static const encExt = '.llenc';
 
-  final SecretKey _key;
+  final Uint8List _keyBytes;
   final Directory cacheDir;
-  final AesGcm _cipher = AesGcm.with256bits();
   final _rand = Random.secure();
 
   /// 打开(或初始化)数据目录的保险库。
@@ -52,11 +51,12 @@ class FileVault {
       }
     } else {
       key = Uint8List.fromList(
-          List<int>.generate(32, (_) => Random.secure().nextInt(256)));
+        List<int>.generate(32, (_) => Random.secure().nextInt(256)),
+      );
       await keyFile.writeAsBytes(key, flush: true);
     }
     dir.createSync(recursive: true);
-    final vault = FileVault._(SecretKey(key), dir);
+    final vault = FileVault._(key, dir);
     vault.clearCache().catchError((_) {});
     return vault;
   }
@@ -65,13 +65,17 @@ class FileVault {
   /// 完成后删除明文临时文件(除非 [keepPlain])。
   /// 原子写:先写随机临时文件再改名,崩溃只留 .tmp,不会把半包密文
   /// 留在最终路径被误当完整文件复用。
-  Future<String> encryptFile(String plainPath,
-      {String? outPath, bool keepPlain = false}) async {
+  Future<String> encryptFile(
+    String plainPath, {
+    String? outPath,
+    bool keepPlain = false,
+  }) async {
     final src = File(plainPath);
     final dst = File(outPath ?? '$plainPath$encExt');
     await dst.parent.create(recursive: true);
-    final nonce =
-        Uint8List.fromList(List<int>.generate(12, (_) => _rand.nextInt(256)));
+    final nonce = Uint8List.fromList(
+      List<int>.generate(12, (_) => _rand.nextInt(256)),
+    );
     final tmp = File('${dst.path}.tmp${_rand.nextInt(1 << 30)}');
     IOSink? sink;
     try {
@@ -98,15 +102,25 @@ class FileVault {
           final block = buf.takeBytes();
           final piece = block.sublist(0, chunkSize);
           buf.add(block.sublist(chunkSize));
-          await _writeChunk(sink, piece, nonce, index,
-              headerBytes: index == 0 ? headerBytes : const []);
+          await _writeChunk(
+            sink,
+            piece,
+            nonce,
+            index,
+            headerBytes: index == 0 ? headerBytes : const [],
+          );
           index++;
         }
       }
       final rest = buf.takeBytes();
       if (rest.isNotEmpty) {
-        await _writeChunk(sink, rest, nonce, index,
-            headerBytes: index == 0 ? headerBytes : const []);
+        await _writeChunk(
+          sink,
+          rest,
+          nonce,
+          index,
+          headerBytes: index == 0 ? headerBytes : const [],
+        );
       }
       await sink.flush();
       await sink.close();
@@ -127,18 +141,25 @@ class FileVault {
     return dst.path;
   }
 
-  Future<void> _writeChunk(IOSink sink, List<int> plain, Uint8List nonce,
-      int index, {List<int> headerBytes = const []}) async {
-    final box = await _cipher.encrypt(
-      plain,
-      secretKey: _key,
+  Future<void> _writeChunk(
+    IOSink sink,
+    List<int> plain,
+    Uint8List nonce,
+    int index, {
+    List<int> headerBytes = const [],
+  }) async {
+    // 1MiB 分块走 worker 池:纯 Dart AES-GCM 约 6.5MiB/s,
+    // 主线程逐块加密会把 UI 卡成幻灯片。
+    final cipherAndTag = await CryptoWorker.aesGcmEncrypt(
+      key: _keyBytes,
       nonce: _chunkIv(nonce, index),
+      plaintext: Uint8List.fromList(plain),
       aad: headerBytes,
     );
-    final lenBytes = ByteData(4)..setUint32(0, box.cipherText.length, Endian.little);
+    final ctLen = cipherAndTag.length - _tagLen;
+    final lenBytes = ByteData(4)..setUint32(0, ctLen, Endian.little);
     sink.add(lenBytes.buffer.asUint8List());
-    sink.add(box.cipherText);
-    sink.add(box.mac.bytes);
+    sink.add(cipherAndTag);
   }
 
   /// 解密到指定路径。
@@ -164,8 +185,11 @@ class FileVault {
         final headerRest = await raf.read(12 + 8);
         if (headerRest.length < 20) throw StateError('truncated vault file');
         nonce = Uint8List.fromList(headerRest.sublist(0, 12));
-        expectedTotal =
-            ByteData.sublistView(headerRest, 12, 20).getUint64(0, Endian.little);
+        expectedTotal = ByteData.sublistView(
+          headerRest,
+          12,
+          20,
+        ).getUint64(0, Endian.little);
         // AAD = 完整头(magic+ver+nonce+total):头部被认证,尾部截断
         // 可通过总长核对检测(v1 唯独尾部截断畅通)。
         headerForAad = [
@@ -187,8 +211,7 @@ class FileVault {
         final lenBytes = await raf.read(4);
         if (lenBytes.isEmpty) break;
         if (lenBytes.length < 4) throw StateError('truncated vault file');
-        final len =
-            ByteData.sublistView(lenBytes).getUint32(0, Endian.little);
+        final len = ByteData.sublistView(lenBytes).getUint32(0, Endian.little);
         if (len > chunkSize) throw StateError('chunk too large (corrupt?)');
         final cipher = await raf.read(len);
         final tag = await raf.read(_tagLen);
@@ -196,15 +219,15 @@ class FileVault {
           throw StateError('truncated vault file');
         }
         try {
-          final plain = await _cipher.decrypt(
-            SecretBox(cipher,
-                nonce: _chunkIv(nonce, index, v1: ver == _version1), mac: Mac(tag)),
-            secretKey: _key,
+          final plain = await CryptoWorker.aesGcmDecrypt(
+            key: _keyBytes,
+            nonce: _chunkIv(nonce, index, v1: ver == _version1),
+            cipherTextAndTag: Uint8List.fromList([...cipher, ...tag]),
             aad: index == 0 && headerForAad != null ? headerForAad : const [],
           );
           sink.add(plain);
           produced += plain.length;
-        } on SecretBoxAuthenticationError {
+        } on StateError {
           throw StateError('vault integrity check failed');
         }
         index++;
@@ -273,7 +296,8 @@ class FileVault {
       return out.path;
     }
     final tmp = File(
-        '${cacheDir.path}/tmp${_rand.nextInt(1 << 30)}-${out.uri.pathSegments.last}');
+      '${cacheDir.path}/tmp${_rand.nextInt(1 << 30)}-${out.uri.pathSegments.last}',
+    );
     try {
       await decryptFile(encPath, tmp.path);
       await tmp.rename(out.path);
@@ -305,7 +329,9 @@ class FileVault {
 
   void _sweepCacheMaybe() {
     _cacheTtlTimer ??= Timer.periodic(
-        const Duration(minutes: 5), (_) => _sweepExpiredCache());
+      const Duration(minutes: 5),
+      (_) => _sweepExpiredCache(),
+    );
     if (_cacheSweeping) return;
     _cacheSweeping = true;
     Future<void>(() async {

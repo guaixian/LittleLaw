@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:convert/convert.dart';
-import 'package:crypto/crypto.dart';
 import 'package:fixnum/fixnum.dart';
 import 'package:grpc/grpc.dart';
 import 'package:uuid/uuid.dart';
@@ -16,6 +14,7 @@ import '../sync/sync_engine.dart';
 import '../transport/auth.dart';
 import '../transport/transport.dart';
 import '../util.dart';
+import '../worker/crypto_worker.dart';
 
 /// 传输进度事件(UI 进度条)。
 class TransferProgress {
@@ -501,9 +500,7 @@ class TransferManager extends pbg.TransferServiceBase {
       throw StateError('单帧超限: $frameBytes > $maxFrameBytes');
     }
     if (declared != null && received + frameBytes > declared) {
-      throw StateError(
-        '接收字节超过声明大小: $received + $frameBytes > $declared',
-      );
+      throw StateError('接收字节超过声明大小: $received + $frameBytes > $declared');
     }
   }
 
@@ -1176,16 +1173,9 @@ class TransferManager extends pbg.TransferServiceBase {
 
   // ------------------------------------------------------------ 工具
 
-  Future<String> _sha256OfFile(File file) async {
-    final acc = AccumulatorSink<Digest>();
-    final input = sha256.startChunkedConversion(acc);
-    await for (final chunk in file.openRead()) {
-      input.add(chunk);
-    }
-    input.close();
-    acc.close();
-    return acc.events.single.toString();
-  }
+  /// 文件 SHA-256:大文件走 worker 池流式哈希,小文件主线程直算
+  /// (阈值见 CryptoWorker.hashThresholdBytes)。
+  Future<String> _sha256OfFile(File file) => CryptoWorker.sha256File(file.path);
 
   void _emit(TransferProgress p) => _progress.add(p);
 

@@ -3,16 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:basic_utils/basic_utils.dart';
 import 'package:crypto/crypto.dart';
-import 'package:pointycastle/random/fortuna_random.dart';
-import 'package:pointycastle/signers/ecdsa_signer.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../crypto/secure_codec.dart';
 import '../identity/identity.dart';
 import '../store/store.dart';
 import '../util.dart';
+import '../worker/crypto_worker.dart';
 
 /// 经服务器收到的信令(已解密)。
 class RendezvousSignal {
@@ -463,7 +461,7 @@ class RendezvousClient {
         '${lenPrefixed(fingerprint)}'
         '${lenPrefixed(nonce)}';
     final digest = sha256.convert(utf8.encode(material)).bytes;
-    final sig = _ecSign(digest);
+    final sig = await _ecSign(digest);
     if (generation != _generation) return; // 连接已换代,不往新连接发旧 hello
     _send({
       'type': 'hello',
@@ -475,41 +473,10 @@ class RendezvousClient {
     });
   }
 
-  String _ecSign(List<int> digest32) {
-    final priv = CryptoUtils.ecPrivateKeyFromPem(identity.keyPem);
-    // ECDSA 需要显式随机源(pointycastle 4.x 无默认注册)。
-    final rng = Random.secure();
-    final seed = List<int>.generate(32, (_) => rng.nextInt(256));
-    final secureRandom = FortunaRandom()
-      ..seed(KeyParameter(Uint8List.fromList(seed)));
-    final signer = ECDSASigner();
-    signer.init(
-      true,
-      ParametersWithRandom(
-        PrivateKeyParameter<ECPrivateKey>(priv),
-        secureRandom,
-      ),
-    );
-    final sig =
-        signer.generateSignature(Uint8List.fromList(digest32)) as ECSignature;
-    final r = _pad32(sig.r);
-    final s = _pad32(sig.s);
-    final out = StringBuffer();
-    for (final b in r) {
-      out.write(b.toRadixString(16).padLeft(2, '0'));
-    }
-    for (final b in s) {
-      out.write(b.toRadixString(16).padLeft(2, '0'));
-    }
-    return out.toString();
-  }
-
-  List<int> _pad32(BigInt v) {
-    final bytes = v.toRadixString(16).padLeft(64, '0');
-    return [
-      for (var i = 0; i < 64; i += 2)
-        int.parse(bytes.substring(i, i + 2), radix: 16),
-    ];
+  /// 挑战签名走 worker 池(ECDSA 单次 12ms 级,不阻塞主线程)。
+  Future<String> _ecSign(List<int> digest32) async {
+    final sig = await CryptoWorker.ecdsaSignDigest(identity.keyPem, digest32);
+    return sig.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
   /// 候选密钥:已配对令牌 + 进行中的邀请令牌(应对令牌轮换/未入账来源)。
