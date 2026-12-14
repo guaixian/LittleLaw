@@ -107,6 +107,44 @@ class PairingManager extends pbg.PairingServiceBase {
     store.purgeTombstones(Store.convIdFor(identity.deviceId, deviceId));
   }
 
+  /// 入账前统一校验(四条主动/带外入账路径共用):返回拒绝原因,null=通过。
+  ///
+  /// - deviceId 非空、非本机,且与预期目标一致(调用方有预期时);
+  /// - 证书必须携带且 sha256(certDer)==宣称指纹(无证书旧包/旧版本
+  ///   明确拒绝并提示升级重配,不再静默退化令牌派生);
+  /// - 已有同 deviceId 的 peer 指纹不同则拒绝覆盖(与服务端
+  ///   requestPair/pairWithTap 的 'fingerprint changed; unpair first'
+  ///   同语义;指纹相同允许幂等重配)。
+  String? _ingressRejection({
+    required String deviceId,
+    required String certFingerprint,
+    required List<int> certDer,
+    String? expectedDeviceId,
+  }) {
+    if (deviceId.isEmpty || deviceId == identity.deviceId) {
+      return 'invalid peer device id';
+    }
+    if (expectedDeviceId != null &&
+        expectedDeviceId.isNotEmpty &&
+        deviceId != expectedDeviceId) {
+      return 'peer device id mismatch';
+    }
+    if (certFingerprint.length != 64) {
+      return 'invalid peer fingerprint';
+    }
+    if (certDer.isEmpty) {
+      return 'peer cert missing; upgrade the other device and re-pair';
+    }
+    if (sha256.convert(certDer).toString() != certFingerprint) {
+      return 'peer cert invalid';
+    }
+    final existing = store.getPeer(deviceId);
+    if (existing != null && existing.certFingerprint != certFingerprint) {
+      return 'fingerprint changed; unpair first';
+    }
+    return null;
+  }
+
   static const _maxPending = 3;
 
   final _pending = <String, PairRequestEvent>{};
@@ -294,9 +332,20 @@ class PairingManager extends pbg.PairingServiceBase {
     if (!Identity.verifyWithCertDer(certDer, msg, request.signature)) {
       return pb.PairConfirmResponse(ok: false, message: 'bad signature');
     }
-    _staged.remove(request.requestId);
+    // requestPair 时查过指纹变化,暂存窗口内仍可能被其他路径抢先入账
+    // 同 deviceId 的异指纹条目——落库前复查,异指纹拒绝覆盖。
+    final existing = store.getPeer(staged.peer.deviceId);
+    if (existing != null &&
+        existing.certFingerprint != staged.peer.certFingerprint) {
+      return pb.PairConfirmResponse(
+        ok: false,
+        message: 'fingerprint changed; unpair first',
+      );
+    }
     // 落库令牌 = 轮换值(ECDH 派生),配对会话令牌不再兼任长期凭据。
+    // 先轮换再移除暂存:轮换抛错时暂存仍在有效期内可重试。
     final rotated = rotateSessionToken(staged.token, certDer);
+    _staged.remove(request.requestId);
     final p = staged.peer;
     _purgeTombstoneFor(p.deviceId);
     store.upsertPeer(
@@ -502,6 +551,18 @@ class PairingManager extends pbg.PairingServiceBase {
           // 响应方暂存条目超时作废,不会单边入账。
           return PairResult.rejected('fingerprint mismatch, possible MITM');
         }
+        // 入账校验(deviceId 与发现目标绑定 / 证书与指纹自洽 / 已有
+        // 同 ID 异指纹拒绝覆盖)必须在 ConfirmPair 之前:确认后响应方
+        // 即落库,本地再拒绝会留下单边信任条目。
+        final rejection = _ingressRejection(
+          deviceId: resp.responder.deviceId,
+          certFingerprint: resp.responder.certFingerprint,
+          certDer: resp.responder.certDer,
+          expectedDeviceId: targetDeviceId,
+        );
+        if (rejection != null) {
+          return PairResult.rejected(rejection);
+        }
         // 指纹核验通过:两阶段提交第二阶段——签名确认。
         final msg = ascii.encode(
           'pair-confirm-v1|$requestId|${resp.confirmNonce}|${resp.responder.certFingerprint}',
@@ -614,8 +675,14 @@ class PairingManager extends pbg.PairingServiceBase {
     if (blob.deviceId == identity.deviceId) {
       throw StateError('不能与本机配对');
     }
-    // 受邀方记住 offer 令牌:若邀请方地址可达,用它自动回传应答。
-    _pendingOfferTokenForDelivery = blob.token;
+    // 入账校验:证书必须携带且与指纹自洽(旧包无证书明确失败,请对方
+    // 升级后重新生成);已有同 ID 异指纹拒绝覆盖。校验不过不暂存令牌。
+    final rejection = _ingressRejection(
+      deviceId: blob.deviceId,
+      certFingerprint: blob.fingerprint,
+      certDer: blob.certDer,
+    );
+    if (rejection != null) throw StateError(rejection);
     final peer = Peer(
       deviceId: blob.deviceId,
       deviceName: blob.deviceName,
@@ -623,9 +690,11 @@ class PairingManager extends pbg.PairingServiceBase {
       certFingerprint: blob.fingerprint,
       token: rotateSessionToken(blob.token, blob.certDer),
       deviceModel: blob.deviceModel,
-      certDerBase64: blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
+      certDerBase64: base64Encode(blob.certDer),
       pairedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
+    // 受邀方记住 offer 令牌:若邀请方地址可达,用它自动回传应答。
+    _pendingOfferTokenForDelivery = blob.token;
     _purgeTombstoneFor(peer.deviceId);
     store.upsertPeer(peer);
     _notifyPeersChanged();
@@ -651,8 +720,14 @@ class PairingManager extends pbg.PairingServiceBase {
     if (!Auth.constantTimeEquals(blob.token, pending)) {
       throw StateError('令牌回显不匹配,这不是本次邀请的应答');
     }
-    _pendingOfferToken = null;
-    _pendingOfferAt = null;
+    // 入账校验在消费邀请令牌之前:校验失败(如指纹变更需先解绑、
+    // 旧包无证书)不烧掉本次邀请,处理后可用同一应答重试。
+    final rejection = _ingressRejection(
+      deviceId: blob.deviceId,
+      certFingerprint: blob.fingerprint,
+      certDer: blob.certDer,
+    );
+    if (rejection != null) throw StateError(rejection);
     final peer = Peer(
       deviceId: blob.deviceId,
       deviceName: blob.deviceName,
@@ -660,9 +735,11 @@ class PairingManager extends pbg.PairingServiceBase {
       certFingerprint: blob.fingerprint,
       token: rotateSessionToken(pending, blob.certDer),
       deviceModel: blob.deviceModel,
-      certDerBase64: blob.certDer.isEmpty ? '' : base64Encode(blob.certDer),
+      certDerBase64: base64Encode(blob.certDer),
       pairedAtMs: DateTime.now().millisecondsSinceEpoch,
     );
+    _pendingOfferToken = null;
+    _pendingOfferAt = null;
     _purgeTombstoneFor(peer.deviceId);
     store.upsertPeer(peer);
     _notifyPeersChanged();
@@ -736,11 +813,13 @@ class PairingManager extends pbg.PairingServiceBase {
         message: 'fingerprint changed; unpair first',
       );
     }
+    final offerToken = Auth.newToken();
+    // 先轮换再作废一次性令牌:轮换抛错时窗口未被烧掉。
+    final rotated = rotateSessionToken(offerToken, requester.certDer);
     // 一次性:用后立即作废。
     _tapToken = null;
     _tapTokenAt = null;
 
-    final offerToken = Auth.newToken();
     // 落库令牌 = ECDH 轮换值;响应里仍回原始 offer 令牌,对方轮换后一致。
     _purgeTombstoneFor(requester.deviceId);
     store.upsertPeer(
@@ -749,11 +828,9 @@ class PairingManager extends pbg.PairingServiceBase {
         deviceName: requester.deviceName,
         platform: requester.platform,
         certFingerprint: requester.certFingerprint,
-        token: rotateSessionToken(offerToken, requester.certDer),
+        token: rotated,
         deviceModel: requester.deviceModel,
-        certDerBase64: requester.certDer.isEmpty
-            ? ''
-            : base64Encode(requester.certDer),
+        certDerBase64: base64Encode(requester.certDer),
         lastHost: _remoteHost(call),
         lastPort: requester.port,
         pairedAtMs: DateTime.now().millisecondsSinceEpoch,
@@ -770,12 +847,15 @@ class PairingManager extends pbg.PairingServiceBase {
   /// (读取方)一碰/一扫配对:连接载荷中的地址,出示 tap 令牌。
   /// [expectedFingerprint] 来自二维码/NFC 载荷(展示方证书指纹):
   /// 连接直接 pin 到该指纹——中间人无法在免 PIN 通道里冒充展示方。
+  /// [expectedDeviceId] 同样来自载荷:响应 deviceId 必须与之一致,
+  /// 防展示方(或持有其证书者)把入账条目写到他人 deviceId 名下。
   Future<PairResult> pairViaTap(
     String host,
     int port,
     String tapToken,
-    String expectedFingerprint,
-  ) async {
+    String expectedFingerprint, {
+    String? expectedDeviceId,
+  }) async {
     final ch = PeerChannel.connect(
       host: host,
       port: port,
@@ -793,6 +873,20 @@ class PairingManager extends pbg.PairingServiceBase {
       if (observed == null || observed != resp.responder.certFingerprint) {
         return PairResult.rejected('fingerprint mismatch, possible MITM');
       }
+      if (expectedFingerprint.isNotEmpty &&
+          resp.responder.certFingerprint != expectedFingerprint) {
+        return PairResult.rejected('fingerprint mismatch, possible MITM');
+      }
+      // 入账校验:deviceId 与载荷绑定 / 证书与指纹自洽 / 已有同 ID
+      // 异指纹拒绝覆盖。注意 tap 为单阶段:展示方此时已落库,本地
+      // 拒绝只能防本机条目被覆盖,无法回滚对方(其窗口本就是同意)。
+      final rejection = _ingressRejection(
+        deviceId: resp.responder.deviceId,
+        certFingerprint: resp.responder.certFingerprint,
+        certDer: resp.responder.certDer,
+        expectedDeviceId: expectedDeviceId,
+      );
+      if (rejection != null) return PairResult.rejected(rejection);
       final offerToken = String.fromCharCodes(resp.sessionToken);
       final rotated = rotateSessionToken(offerToken, resp.responder.certDer);
       final r = resp.responder;
@@ -933,19 +1027,30 @@ class PairingManager extends pbg.PairingServiceBase {
   /// + "|" + 原令牌)。双方各自独立计算结果一致(对称 ECDH),
   /// 纯截获 QR/令牌的攻击者没有身份私钥,推不出轮换值——
   /// 带外泄露的令牌不再等于长期会话凭据。
+  ///
+  /// 对方证书缺失或解析失败时【抛错】,绝不退化为
+  /// sha256("ll-token-v2|"+原令牌):退化值可由任何截获带外令牌者
+  /// 独立算出,等于把长期凭据直接交给截获者。旧版无证书引导包/
+  /// 旧版本对端必须升级后重新配对,失败须对用户可见。
   String rotateSessionToken(String offerToken, List<int> peerCertDer) {
-    List<int> material = utf8.encode('|$offerToken');
-    if (peerCertDer.isNotEmpty) {
-      try {
-        final pub = Identity.ecPublicKeyOfCertDer(peerCertDer);
-        final priv = Identity.ecPrivateKeyOfPem(identity.keyPem);
-        final agreement = ECDHBasicAgreement()..init(priv);
-        final shared = agreement.calculateAgreement(pub);
-        material = [...bigToFixedBytes(shared, 32), ...material];
-      } catch (_) {
-        // 证书解析失败:退回令牌原文派生(兼容无证书的旧引导包)。
-      }
+    if (peerCertDer.isEmpty) {
+      throw ArgumentError(
+        'peer cert missing; upgrade the other device and re-pair',
+      );
     }
+    final BigInt shared;
+    try {
+      final pub = Identity.ecPublicKeyOfCertDer(peerCertDer);
+      final priv = Identity.ecPrivateKeyOfPem(identity.keyPem);
+      final agreement = ECDHBasicAgreement()..init(priv);
+      shared = agreement.calculateAgreement(pub);
+    } catch (e) {
+      throw StateError('peer cert invalid; cannot derive session token: $e');
+    }
+    final material = [
+      ...bigToFixedBytes(shared, 32),
+      ...utf8.encode('|$offerToken'),
+    ];
     return sha256.convert(utf8.encode('ll-token-v2|') + material).toString();
   }
 }

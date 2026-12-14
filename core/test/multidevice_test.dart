@@ -36,6 +36,7 @@ void main() {
           deviceName: '我的手机',
           platform: 'windows',
           fingerprint: p.identity.fingerprint,
+          certDer: Identity.derOfCertPem(p.identity.certPem),
           token: token1);
       f.acceptRemoteOffer(OobBlob.decode(offer1.encode()));
       p.acceptRemoteAnswer(OobBlob.decode(OobBlob(
@@ -44,6 +45,7 @@ void main() {
               deviceName: '好友',
               platform: 'windows',
               fingerprint: f.identity.fingerprint,
+              certDer: Identity.derOfCertPem(f.identity.certPem),
               token: token1)
           .encode()));
       // 手机 ↔ 电脑
@@ -54,6 +56,7 @@ void main() {
           deviceName: '我的手机',
           platform: 'windows',
           fingerprint: p.identity.fingerprint,
+          certDer: Identity.derOfCertPem(p.identity.certPem),
           token: token2);
       c.acceptRemoteOffer(OobBlob.decode(offer2.encode()));
       p.acceptRemoteAnswer(OobBlob.decode(OobBlob(
@@ -62,6 +65,7 @@ void main() {
               deviceName: '我的电脑',
               platform: 'windows',
               fingerprint: c.identity.fingerprint,
+              certDer: Identity.derOfCertPem(c.identity.certPem),
               token: token2)
           .encode()));
       // 手机上把电脑标记为"我的设备",电脑上也把手机标记(双向,便于气泡归属识别)。

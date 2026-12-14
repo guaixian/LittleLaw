@@ -30,6 +30,7 @@ void main() {
           deviceName: 'A',
           platform: 'windows',
           fingerprint: a.identity.fingerprint,
+          certDer: Identity.derOfCertPem(a.identity.certPem),
           token: token,
         ),
       );
@@ -40,6 +41,7 @@ void main() {
           deviceName: 'B',
           platform: 'windows',
           fingerprint: b.identity.fingerprint,
+          certDer: Identity.derOfCertPem(b.identity.certPem),
           token: token,
         ),
       );

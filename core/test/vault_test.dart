@@ -73,6 +73,7 @@ void main() {
           deviceName: '甲',
           platform: 'windows',
           fingerprint: a.identity.fingerprint,
+          certDer: Identity.derOfCertPem(a.identity.certPem),
           token: token);
       b.acceptRemoteOffer(OobBlob.decode(offer.encode()));
       a.acceptRemoteAnswer(OobBlob.decode(OobBlob(
@@ -81,6 +82,7 @@ void main() {
               deviceName: '乙乙',
               platform: 'windows',
               fingerprint: b.identity.fingerprint,
+              certDer: Identity.derOfCertPem(b.identity.certPem),
               token: token)
           .encode()));
       a.sync.ensureSession(a.peerById(b.identity.deviceId)!,

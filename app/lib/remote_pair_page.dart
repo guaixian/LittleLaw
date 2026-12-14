@@ -229,6 +229,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
           port,
           payload.tapToken,
           payload.fingerprint,
+          expectedDeviceId: payload.deviceId,
         ),
       );
       if (!mounted) return;

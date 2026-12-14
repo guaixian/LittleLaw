@@ -700,7 +700,9 @@ class TransferManager extends pbg.TransferServiceBase {
     _serveGen[req.fileId] = gen;
     // 唤醒旧循环的背压等待(它会在下个循环检查发现代次落后而退出)。
     _ackNotifiers.remove(req.fileId)?.complete();
-    _lastAck[req.fileId] = req.offset;
+    // 负 offset 是畸形请求,钳到 0(接收方帧偏移校验会自行拒绝错位帧)。
+    final startOffset = req.offset < 0 ? 0 : req.offset;
+    _lastAck[req.fileId] = startOffset;
 
     final rawPath = _sendSources[req.fileId] ?? _findSentFile(req.fileId);
     if (rawPath == null) return;
@@ -708,9 +710,14 @@ class TransferManager extends pbg.TransferServiceBase {
     final file = File(path);
     if (!await file.exists()) return;
 
-    var offset = req.offset;
+    var offset = startOffset;
     final total = await file.length();
     final raf = await file.open();
+    // 断点续传必须 seek 到请求偏移再读:漏了这步会从文件头读、却把帧
+    // 标成 offset 起,接收方拼出的 .part 必然错位且 SHA 校验失败。
+    // offset>=total 时不 seek,走下方空 last 帧收尾(接收方已齐或
+    // .part 超长,靠其整包校验判定),不死循环也不发错位数据。
+    if (offset < total) await raf.setPosition(offset);
     try {
       while (offset < total) {
         // 背压:在途未确认字节达到窗口上限时等待 ACK。
@@ -732,6 +739,11 @@ class TransferManager extends pbg.TransferServiceBase {
             ? total
             : offset + envelopeChunkSize;
         final chunk = await raf.read(end - offset);
+        // 短读(文件被并发截断等)时按实际读到的字节推进,帧偏移与
+        // 数据长度保持自洽;读到空则中止,接收方超时后可断点重试,
+        // 不发假 last 帧诱使其删掉 .part。
+        if (chunk.isEmpty) break;
+        final actualEnd = offset + chunk.length;
         sync.sendEnvelope(
           req.peerId,
           pb.Envelope(
@@ -740,15 +752,15 @@ class TransferManager extends pbg.TransferServiceBase {
               fileId: req.fileId,
               offset: Int64(offset),
               data: chunk,
-              last: end >= total,
+              last: actualEnd >= total,
               attempt: req.attempt,
             ),
           ),
         );
-        offset = end;
+        offset = actualEnd;
       }
-      // 零字节文件:补发空 last 帧收尾。
-      if (offset == req.offset) {
+      // 零字节文件 / offset>=total:补发空 last 帧收尾。
+      if (offset == startOffset && startOffset >= total) {
         sync.sendEnvelope(
           req.peerId,
           pb.Envelope(
@@ -971,8 +983,10 @@ class TransferManager extends pbg.TransferServiceBase {
       throw GrpcError.failedPrecondition('file no longer exists');
     }
 
+    // openRead(start) 本身即 seek,续传偏移正确;负 offset 钳到 0,
+    // offset>=文件长时为空流,接收方靠整包 SHA 校验判定收尾/重拉。
     final offset = request.offset.toInt();
-    final reader = file.openRead(offset);
+    final reader = file.openRead(offset < 0 ? 0 : offset);
     await for (final data in reader) {
       var index = 0;
       while (index < data.length) {

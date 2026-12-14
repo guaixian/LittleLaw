@@ -92,6 +92,7 @@ class _QuickPairPageState extends State<QuickPairPage> {
           port,
           payload.tapToken,
           payload.fingerprint,
+          expectedDeviceId: payload.deviceId,
         ),
       );
       if (!mounted) return;

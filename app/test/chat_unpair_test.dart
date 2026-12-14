@@ -44,6 +44,7 @@ void main() {
           deviceName: 'Peer A',
           platform: 'test',
           fingerprint: a.identity.fingerprint,
+          certDer: Identity.derOfCertPem(a.identity.certPem),
           token: token,
         ),
       );
