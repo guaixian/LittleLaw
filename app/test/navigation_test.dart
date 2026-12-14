@@ -234,7 +234,7 @@ void main() {
     }
   });
 
-  testWidgets('桌面左侧分别进入发现与联系人，设置有独立入口', (tester) async {
+  testWidgets('桌面左侧分别进入发现与联系人，设置只留底部头像入口', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -254,7 +254,9 @@ void main() {
       expect(find.byTooltip(L10n.t('nav.home')), findsOneWidget);
       expect(find.byTooltip(L10n.t('nav.discovery')), findsOneWidget);
       expect(find.byTooltip(L10n.t('nav.contacts')), findsOneWidget);
-      expect(find.byTooltip(L10n.t('nav.settings')), findsOneWidget);
+      // 设置齿轮已删,底部头像是唯一设置入口。
+      expect(find.byIcon(Icons.settings_outlined), findsNothing);
+      expect(find.byTooltip('我的 · 设置'), findsOneWidget);
 
       await tester.tap(find.byTooltip(L10n.t('nav.discovery')));
       await tester.pump();

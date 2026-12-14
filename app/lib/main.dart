@@ -602,6 +602,12 @@ class _HomeShellState extends State<HomeShell> {
   StreamSubscription? _rtcSub;
   StreamSubscription? _peerRemovedSub;
 
+  /// 桌面双壳懒挂载:记录两种形态是否被访问过。未访问过的不构建
+  /// (SizedBox 占位),避免一开窗就把另一套壳的页面/订阅/定时器
+  /// 全部跑起来;访问过后 Offstage 保活,跨阈值不丢状态。
+  bool _everWide = false;
+  bool _everNarrow = false;
+
   /// 页面只创建一次:切 Tab 不销毁状态(草稿/滚动位置/加载中的列表)。
   late final List<Widget> _pages = [
     MessagesPage(
@@ -657,37 +663,59 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    // 桌面端(宽屏):三栏外壳(图标栏 + 会话列表 + 聊天面板)。
-    // 两棵子树 Offstage 共存保状态(打开的会话/Tab/滚动),但 Offstage
-    // 只是不绘制:不可见壳里的嵌入 ChatPage 若继续挂载,会照常
-    // markRead 清未读、占用 activeChatKey 抑制通知。故把 visible
-    // 传给桌面壳,窄屏时它真正卸载 ChatPage(SizedBox 占位),
-    // 靠保留的 _activeKey 在恢复宽屏时重建;代价是该次跨阈值丢
-    // 嵌入草稿——无 ChatPage visible 标志时无法兼得(见 adaptive_shell)。
+    // 桌面平台:宽窗三栏外壳(图标栏 + 会话列表 + 聊天面板),
+    // 窄窗移动壳。双壳懒挂载:未访问过的形态不构建(SizedBox 占位),
+    // 访问过后 Offstage 共存保状态(打开的会话/Tab/滚动)——否则
+    // 一开窗两套壳的页面/订阅/定时器就全跑起来,桌面壳的懒构建
+    // 也被架空。但 Offstage 只是不绘制:不可见壳里的嵌入 ChatPage
+    // 若继续挂载,会照常 markRead 清未读、占用 activeChatKey 抑制
+    // 通知。故把 visible 传给桌面壳,窄屏时它真正卸载 ChatPage
+    // (SizedBox 占位),靠保留的 _activeKey 在恢复宽屏时重建。
     // 移动壳无嵌入 ChatPage(聊天是 push 的整页),Offstage 保活无此问题。
+    // 阈值统一 desktopShellBreakpoint;桌面窄窗移动壳强制底部胶囊
+    // (见 _mobileScaffold 的 forceBottomCapsule),拖窗口时导航
+    // 只在三栏/底部胶囊两处之间切换,不再经过顶部胶囊。
+    // 注意这里判的是桌面平台而非 isDesktopShell(后者含宽屏条件,
+    // 窄窗时会误落移动平台分支,双壳保活与强制底部胶囊都失效)。
     final desktopPlatform =
         defaultTargetPlatform == TargetPlatform.windows ||
         defaultTargetPlatform == TargetPlatform.macOS ||
         defaultTargetPlatform == TargetPlatform.linux;
     if (desktopPlatform) {
-      final wide = MediaQuery.sizeOf(context).width >= 850;
+      final wide = MediaQuery.sizeOf(context).width >= desktopShellBreakpoint;
+      // build 中记录即可,无需 setState(本次构建直接用新值)。
+      if (wide) {
+        _everWide = true;
+      } else {
+        _everNarrow = true;
+      }
       return Stack(
         children: [
-          Offstage(offstage: wide, child: _mobileScaffold()),
-          Offstage(
-            offstage: !wide,
-            child: AdaptiveHomeShell(visible: wide),
-          ),
+          _everNarrow
+              ? Offstage(
+                  offstage: wide,
+                  child: _mobileScaffold(forceBottomCapsule: true),
+                )
+              : const SizedBox.shrink(),
+          _everWide
+              ? Offstage(
+                  offstage: !wide,
+                  child: AdaptiveHomeShell(visible: wide),
+                )
+              : const SizedBox.shrink(),
         ],
       );
     }
     return _mobileScaffold();
   }
 
-  Widget _mobileScaffold() {
+  /// [forceBottomCapsule]:桌面平台窄窗时强制底部胶囊导航,不走
+  /// 移动平台的 wideBreakpoint 顶部胶囊;移动平台保持原逻辑。
+  Widget _mobileScaffold({bool forceBottomCapsule = false}) {
     final p = GlassPalette.of(context);
     final mq = MediaQuery.of(context);
-    final wide = mq.size.width >= GlassNavMetrics.wideBreakpoint;
+    final wide =
+        !forceBottomCapsule && mq.size.width >= GlassNavMetrics.wideBreakpoint;
     final safeBottom = mq.padding.bottom;
     final barBottom = (safeBottom - 13.5).clamp(20.0, 40.0);
     final barHeight = GlassNavMetrics.barHeight;
@@ -776,10 +804,18 @@ class DevicesPage extends StatefulWidget {
     super.key,
     this.engine,
     this.view = DevicesView.discovery,
+    this.embedded = false,
   });
 
   final LittleLawEngine? engine;
   final DevicesView view;
+
+  /// 桌面三栏外壳内嵌时为 true:抑制大标题/身份渐变卡(外壳已有
+  /// 语境,身份只留设置页),改紧凑标题行;peer/群行与配对成功走
+  /// requestDesktopChat 嵌入右栏,不 push 整页盖三栏;搜索只留
+  /// 首页、建群只留首页中栏,故内嵌时都不渲染。移动端默认 false,
+  /// 保持原整页形态。
+  final bool embedded;
 
   @override
   State<DevicesPage> createState() => _DevicesPageState();
@@ -878,9 +914,15 @@ class _DevicesPageState extends State<DevicesPage> {
     super.dispose();
   }
 
-  Future<void> _startPair(DiscoveredDevice d) {
+  Future<void> _startPair(DiscoveredDevice d) async {
     // 成功配对由 build 的 peerById 过滤；取消/拒绝必须继续留在附近列表。
-    return startPairFlow(d);
+    await startPairFlow(d);
+    // 内嵌桌面壳:配对成功(peer 已入账)直接在右栏打开会话,
+    // 与联系人行点击同一口径;移动端保持原行为(不跳转)。
+    if (!widget.embedded || !mounted) return;
+    if (_engineInstance.peerById(d.deviceId) != null) {
+      requestDesktopChat(d.deviceId, isGroup: false);
+    }
   }
 
   @override
@@ -906,7 +948,23 @@ class _DevicesPageState extends State<DevicesPage> {
             SliverToBoxAdapter(
               child: SizedBox(height: GlassShellScope.of(context).topInset),
             ),
-            SliverToBoxAdapter(child: _header(engine)),
+            SliverToBoxAdapter(
+              child: widget.embedded
+                  ? _embeddedHeader(engine)
+                  : _header(engine),
+            ),
+            // 联系人全空:给空状态说明去哪配对,不留死胡同
+            // (内嵌与移动端一致;移动端下方另有新建群行)。
+            if (!discovering && peers.isEmpty && groups.isEmpty)
+              const SliverToBoxAdapter(
+                child: EmptyState(
+                  icon: Icons.people_outline_rounded,
+                  title: '还没有联系人',
+                  message:
+                      '去「发现」页配对附近设备,或通过添加连接邀请对方,'
+                      '配对成功后会显示在这里。',
+                ),
+              ),
             if (!discovering && peers.isNotEmpty) ...[
               SliverToBoxAdapter(
                 child: SectionHeader(L10n.t('devices.paired')),
@@ -944,7 +1002,8 @@ class _DevicesPageState extends State<DevicesPage> {
                       ),
               ),
             ],
-            if (!discovering)
+            // 建群入口只留首页中栏,内嵌联系人页不再重复一份。
+            if (!discovering && !widget.embedded)
               SliverToBoxAdapter(child: _createGroupRow(engine)),
             const SliverToBoxAdapter(child: GlassBottomSpacer()),
           ],
@@ -961,6 +1020,48 @@ class _DevicesPageState extends State<DevicesPage> {
           title: '添加连接',
           body: ConnectPage(embedded: true, engine: _engineInstance),
         ),
+      ),
+    );
+  }
+
+  /// 内嵌桌面壳的紧凑标题行:标题只出现一次,不带身份卡/搜索。
+  /// 发现视图带刷新(rescan)+「＋添加连接」;联系人视图无动作
+  /// (搜索只留首页,建群只留首页中栏)。
+  Widget _embeddedHeader(LittleLawEngine engine) {
+    final p = GlassPalette.of(context);
+    final discovering = widget.view == DevicesView.discovery;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        GlassSpace.gutter,
+        GlassSpace.lg,
+        GlassSpace.gutter,
+        GlassSpace.sm,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              L10n.t(discovering ? 'nav.discovery' : 'nav.contacts'),
+              style: GlassText.title2(p),
+            ),
+          ),
+          if (discovering) ...[
+            GlassIconButton(
+              icon: Icons.refresh_rounded,
+              tooltip: '刷新',
+              glass: true,
+              onPressed: () => unawaited(engine.discovery.rescan()),
+            ),
+            const SizedBox(width: GlassSpace.sm),
+            GlassButton(
+              label: L10n.t('contacts.add'),
+              icon: Icons.add_rounded,
+              kind: GlassButtonKind.secondary,
+              height: 36,
+              onPressed: _openConnect,
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1056,9 +1157,8 @@ class _DevicesPageState extends State<DevicesPage> {
                           engine.identity.deviceName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: GlassText.title3(
-                            p,
-                          ).copyWith(color: p.onAccent),
+                          style: GlassText.title3(p)
+                              .copyWith(color: p.onAccent),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -1161,11 +1261,14 @@ class _DevicesPageState extends State<DevicesPage> {
             '${platformLabel(peer.platform)} · '
             '${online ? L10n.t('common.online') : L10n.t('common.offline')}'
             '${engine.isSelfDevice(peer.deviceId) ? ' · 我的设备' : ''}',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => ChatPage(peer: peer, engine: engine),
-          ),
-        ),
+        // 内嵌桌面壳走右栏嵌入会话,不 push 整页盖三栏。
+        onTap: widget.embedded
+            ? () => requestDesktopChat(peer.deviceId, isGroup: false)
+            : () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ChatPage(peer: peer, engine: engine),
+                ),
+              ),
         onLongPress: () => _peerMenu(peer, glassAnchorOf(rowContext)),
         trailing: Builder(
           builder: (buttonContext) => GlassIconButton(
@@ -1183,7 +1286,8 @@ class _DevicesPageState extends State<DevicesPage> {
     final engine = _engineInstance;
     final p = GlassPalette.of(context);
     final isSelf = engine.isSelfDevice(peer.deviceId);
-    final position = anchor ?? Offset(MediaQuery.sizeOf(context).width / 2, 160);
+    final position =
+        anchor ?? Offset(MediaQuery.sizeOf(context).width / 2, 160);
     unawaited(
       showGlassPopover<void>(
         context: context,
@@ -1238,15 +1342,18 @@ class _DevicesPageState extends State<DevicesPage> {
       title: group.name,
       subtitle: '${group.memberIds.length} 名成员 · $onlineCount 在线',
       chevron: true,
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => ChatPage(
-            peer: peerForGroupChat(engine, group),
-            engine: engine,
-            group: group,
-          ),
-        ),
-      ),
+      // 内嵌桌面壳走右栏嵌入会话,不 push 整页盖三栏。
+      onTap: widget.embedded
+          ? () => requestDesktopChat(group.id, isGroup: true)
+          : () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => ChatPage(
+                  peer: peerForGroupChat(engine, group),
+                  engine: engine,
+                  group: group,
+                ),
+              ),
+            ),
       minHeight: 64,
     );
   }
@@ -1378,13 +1485,20 @@ class _DevicesPageState extends State<DevicesPage> {
 // ---------------------------------------------------------------------------
 
 class ContactsPage extends StatelessWidget {
-  const ContactsPage({super.key, this.engine});
+  const ContactsPage({super.key, this.engine, this.embedded = false});
 
   final LittleLawEngine? engine;
 
+  /// 桌面三栏外壳内嵌时为 true,透传给 DevicesPage(见其说明)。
+  final bool embedded;
+
   @override
   Widget build(BuildContext context) {
-    return DevicesPage(engine: engine, view: DevicesView.contacts);
+    return DevicesPage(
+      engine: engine,
+      view: DevicesView.contacts,
+      embedded: embedded,
+    );
   }
 }
 
@@ -1395,7 +1509,7 @@ class ContactsPage extends StatelessWidget {
 class ConnectPage extends StatelessWidget {
   const ConnectPage({super.key, this.embedded = false, this.engine});
 
-  /// 作为联系人页「＋」的二级页时，由外层 GlassScaffold 提供返回与标题。
+  /// 作为发现页「＋添加连接」的二级页时，由外层 GlassScaffold 提供返回与标题。
   final bool embedded;
   final LittleLawEngine? engine;
 
@@ -1423,18 +1537,17 @@ class ConnectPage extends StatelessWidget {
         title: L10n.t('connect.hotspot'),
         subtitle: L10n.t('connect.hotspotSub'),
         color: p.serious,
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const HotspotPage())),
+        onTap: () =>
+            Navigator.of(context)
+                .push(MaterialPageRoute(builder: (_) => const HotspotPage())),
       ),
       _ConnectItem(
         icon: Icons.travel_explore_rounded,
         title: L10n.t('connect.remote'),
         subtitle: L10n.t('connect.remoteSub'),
         color: p.warn,
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
+        onTap: () => Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => RemotePairPage(rtc: rtc))),
       ),
     ];
 
@@ -1541,7 +1654,12 @@ class _ConnectItem {
 // ---------------------------------------------------------------------------
 
 class ProfilePage extends StatefulWidget {
-  const ProfilePage({super.key});
+  const ProfilePage({super.key, this.embedded = false});
+
+  /// 桌面三栏外壳内嵌时为 true:抑制 GlassPageTitle 大标题
+  /// (外壳已有语境),身份卡保留为唯一身份展示。移动端默认
+  /// false,保持原整页形态。
+  final bool embedded;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -1550,6 +1668,10 @@ class ProfilePage extends StatefulWidget {
 class _ProfilePageState extends State<ProfilePage> {
   AppUpdate? _update;
   bool _checkingUpdate = false;
+
+  /// 上次检查更新的结果;null 表示尚未检查出结果。副标题据此
+  /// 区分已最新/失败/未检查,不再无条件误报「已是最新」。
+  UpdateCheckStatus? _lastCheckStatus;
   bool _avatarBusy = false;
 
   /// 移除头像(长按头像触发;广播空头像,对端同步清除)。
@@ -1591,6 +1713,7 @@ class _ProfilePageState extends State<ProfilePage> {
     if (!mounted) return;
     setState(() {
       _update = r.update;
+      _lastCheckStatus = r.status;
       _checkingUpdate = false;
     });
     if (!silent) {
@@ -1600,6 +1723,19 @@ class _ProfilePageState extends State<ProfilePage> {
         showToast('检查更新失败: ${r.errorText ?? '网络错误'}', type: ToastType.error);
       }
     }
+  }
+
+  /// 检查更新行副标题五态:检查中/有新版本/失败/已最新/尚未检查。
+  /// 当前版本号只在「关于 LittleLaw」行出现,这里不重复。
+  String get _updateSubtitle {
+    if (_checkingUpdate) return '正在检查更新…';
+    if (_update != null) return '发现新版本 v${_update!.version}';
+    return switch (_lastCheckStatus) {
+      UpdateCheckStatus.error => '检查更新失败，点击重试',
+      UpdateCheckStatus.upToDate => '已是最新版本',
+      // available 但 _update 为空不应发生;与未检查同口径引导点击。
+      UpdateCheckStatus.available || null => '点击检查是否有新版本',
+    };
   }
 
   Future<void> _onCheckUpdate() async {
@@ -1714,9 +1850,16 @@ class _ProfilePageState extends State<ProfilePage> {
 
     return PageScaffold(
       child: ListView(
-        padding: EdgeInsets.only(top: m.topInset),
+        padding: EdgeInsets.only(
+          top: m.topInset + (widget.embedded ? GlassSpace.sm : 0),
+        ),
         children: [
-          GlassPageTitle(title: L10n.t('nav.profile'), subtitle: '身份、外观与连接设置'),
+          // 内嵌桌面壳抑制大标题,身份卡为唯一身份展示。
+          if (!widget.embedded)
+            GlassPageTitle(
+              title: L10n.t('nav.profile'),
+              subtitle: '身份、外观与连接设置',
+            ),
           _identityCard(engine),
           const SectionHeader('外观'),
           GlassGroup(
@@ -1798,18 +1941,14 @@ class _ProfilePageState extends State<ProfilePage> {
               GlassRow(
                 icon: Icons.system_update_outlined,
                 title: '检查更新',
-                subtitle: _update == null
-                    ? '当前 v${Updater.currentVersion},已是最新'
-                    : '发现新版本 v${_update!.version}',
-                trailing: _update == null
-                    ? (_checkingUpdate
-                          ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : null)
-                    : GlassBadge(count: 1),
+                subtitle: _updateSubtitle,
+                trailing: _checkingUpdate
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : (_update != null ? GlassBadge(count: 1) : null),
                 onTap: _onCheckUpdate,
               ),
               GlassRow(
@@ -1933,9 +2072,8 @@ class _ProfilePageState extends State<ProfilePage> {
                       '${engine.identity.deviceModel}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: GlassText.caption(
-                        p,
-                      ).copyWith(color: p.onAccent.withValues(alpha: 0.78)),
+                      style: GlassText.caption(p)
+                          .copyWith(color: p.onAccent.withValues(alpha: 0.78)),
                     ),
                   ],
                 ),
@@ -1964,9 +2102,8 @@ class _ProfilePageState extends State<ProfilePage> {
           width: 64,
           child: Text(
             label,
-            style: GlassText.caption2(
-              p,
-            ).copyWith(color: p.onAccent.withValues(alpha: 0.72)),
+            style: GlassText.caption2(p)
+                .copyWith(color: p.onAccent.withValues(alpha: 0.72)),
           ),
         ),
         Expanded(

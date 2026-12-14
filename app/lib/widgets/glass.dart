@@ -286,44 +286,62 @@ class GlassCard extends StatefulWidget {
 
 class _GlassCardState extends State<GlassCard> {
   bool _pressed = false;
+  bool _hovered = false;
 
   void _setPressed(bool v) {
     if (_pressed == v) return;
     setState(() => _pressed = v);
   }
 
+  void _setHovered(bool v) {
+    if (_hovered == v) return;
+    setState(() => _hovered = v);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
     final interactive = widget.onTap != null || widget.onLongPress != null;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: interactive ? (_) => _setPressed(true) : null,
-      onTapCancel: interactive ? () => _setPressed(false) : null,
-      onTapUp: interactive ? (_) => _setPressed(false) : null,
-      onTap: widget.onTap == null
-          ? null
-          : () {
-              HapticFeedback.selectionClick();
-              widget.onTap!();
-            },
-      onLongPress: widget.onLongPress == null
-          ? null
-          : () {
-              HapticFeedback.mediumImpact();
-              widget.onLongPress!();
-            },
-      child: AnimatedScale(
-        scale: _pressed ? 0.985 : 1.0,
-        duration: GlassMotion.press,
-        curve: Curves.easeOut,
-        child: GlassContainer(
-          margin: widget.margin,
-          radius: widget.radius,
-          tint: widget.tint,
-          blur: widget.blur,
-          shadow: widget.shadow,
-          padding: widget.padding,
-          child: widget.child,
+    return MouseRegion(
+      cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: interactive ? (_) => _setHovered(true) : null,
+      onExit: interactive ? (_) => _setHovered(false) : null,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: interactive ? (_) => _setPressed(true) : null,
+        onTapCancel: interactive ? () => _setPressed(false) : null,
+        onTapUp: interactive ? (_) => _setPressed(false) : null,
+        onTap: widget.onTap == null
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                widget.onTap!();
+              },
+        onLongPress: widget.onLongPress == null
+            ? null
+            : () {
+                HapticFeedback.mediumImpact();
+                widget.onLongPress!();
+              },
+        child: AnimatedScale(
+          scale: _pressed ? 0.985 : 1.0,
+          duration: GlassMotion.press,
+          curve: Curves.easeOut,
+          child: GlassContainer(
+            margin: widget.margin,
+            radius: widget.radius,
+            // hover:在原 tint 上叠一层低透明 accent,桌面可点卡有反馈。
+            tint: _hovered && interactive
+                ? Color.alphaBlend(
+                    p.accentTint.withValues(alpha: 0.45),
+                    widget.tint ?? Colors.transparent,
+                  )
+                : widget.tint,
+            blur: widget.blur,
+            shadow: widget.shadow,
+            padding: widget.padding,
+            child: widget.child,
+          ),
         ),
       ),
     );
@@ -445,9 +463,10 @@ class GlassRow extends StatelessWidget {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: GlassText.bodyLarge(
-                  p,
-                ).copyWith(color: fg, fontWeight: FontWeight.w500),
+                // 列表行标题 15 w600:旧版 bodyLarge 17 比聊天正文还大,
+                // 层级倒挂;调用方均为普通列表行,无依赖大字者。
+                style: GlassText.body(p)
+                    .copyWith(color: fg, fontWeight: FontWeight.w600),
               ),
               if (subtitle != null) ...[
                 const SizedBox(height: 2),
@@ -482,7 +501,20 @@ class GlassRow extends StatelessWidget {
                 onTap!();
               },
         onLongPress: onLongPress,
-        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        mouseCursor: onTap == null && onLongPress == null
+            ? SystemMouseCursors.basic
+            : SystemMouseCursors.click,
+        // hover/聚焦给低透明 accent 底,按下稍深;无水波纹保持不变。
+        overlayColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.pressed)) {
+            return p.accentTint.withValues(alpha: p.isDark ? 0.30 : 0.22);
+          }
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.focused)) {
+            return p.accentTint.withValues(alpha: p.isDark ? 0.20 : 0.13);
+          }
+          return Colors.transparent;
+        }),
         splashFactory: NoSplash.splashFactory,
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: minHeight),
@@ -521,7 +553,7 @@ class SectionHeader extends StatelessWidget {
 }
 
 /// 胶囊筛选 Chip。
-class GlassChip extends StatelessWidget {
+class GlassChip extends StatefulWidget {
   const GlassChip({
     super.key,
     required this.label,
@@ -536,37 +568,58 @@ class GlassChip extends StatelessWidget {
   final IconData? icon;
 
   @override
+  State<GlassChip> createState() => _GlassChipState();
+}
+
+class _GlassChipState extends State<GlassChip> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    final fg = selected ? p.accent : p.textSecondary;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: GlassMotion.tint,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? p.accentTint : p.chipFill,
-          borderRadius: BorderRadius.circular(GlassRadius.pill),
-          border: Border.all(
-            color: selected ? p.accent.withValues(alpha: 0.35) : p.cardBorder,
-            width: 0.8,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 15, color: fg),
-              const SizedBox(width: 5),
-            ],
-            Text(
-              label,
-              style: GlassText.label(p).copyWith(
-                color: fg,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              ),
+    final enabled = widget.onTap != null;
+    final fg = widget.selected ? p.accent : p.textSecondary;
+    final base = widget.selected ? p.accentTint : p.chipFill;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
+      onExit: enabled ? (_) => setState(() => _hovered = false) : null,
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: GlassMotion.tint,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          decoration: BoxDecoration(
+            // hover:底色向 accentTint 靠拢一档,不突兀。
+            color: _hovered && enabled
+                ? Color.alphaBlend(p.accentTint.withValues(alpha: 0.55), base)
+                : base,
+            borderRadius: BorderRadius.circular(GlassRadius.pill),
+            border: Border.all(
+              color: widget.selected
+                  ? p.accent.withValues(alpha: 0.35)
+                  : p.cardBorder,
+              width: 0.8,
             ),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 15, color: fg),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                widget.label,
+                style: GlassText.label(p).copyWith(
+                  color: fg,
+                  fontWeight: widget.selected
+                      ? FontWeight.w600
+                      : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -649,7 +702,7 @@ class GlassSegmentedControl<T> extends StatelessWidget {
 enum GlassButtonKind { primary, secondary, ghost, danger }
 
 /// 主/次/幽灵/危险 四种按钮。
-class GlassButton extends StatelessWidget {
+class GlassButton extends StatefulWidget {
   const GlassButton({
     super.key,
     required this.label,
@@ -670,31 +723,48 @@ class GlassButton extends StatelessWidget {
   final bool loading;
 
   @override
+  State<GlassButton> createState() => _GlassButtonState();
+}
+
+class _GlassButtonState extends State<GlassButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    final enabled = onPressed != null && !loading;
+    final enabled = widget.onPressed != null && !widget.loading;
+    final hovered = _hovered && enabled;
 
     Color fg;
     List<Color>? grad;
     Color? fill;
     Color? borderColor;
-    switch (kind) {
+    switch (widget.kind) {
       case GlassButtonKind.primary:
         fg = p.onAccent;
         grad = [p.accent, p.accentAlt];
+        if (hovered) {
+          // hover:渐变整体向白提亮一档。
+          grad = [for (final c in grad) Color.lerp(c, Colors.white, 0.10)!];
+        }
       case GlassButtonKind.secondary:
         fg = p.accent;
         fill = p.accentTint;
         borderColor = p.accent.withValues(alpha: 0.28);
       case GlassButtonKind.ghost:
         fg = p.textSecondary;
+        if (hovered) fill = p.fieldFill;
       case GlassButtonKind.danger:
         fg = p.critical;
         fill = p.critical.withValues(alpha: 0.12);
         borderColor = p.critical.withValues(alpha: 0.25);
     }
+    if (hovered && fill != null && widget.kind != GlassButtonKind.ghost) {
+      // secondary/danger hover:底色 alpha 加深一档。
+      fill = fill.withValues(alpha: (fill.a + 0.07).clamp(0.0, 1.0));
+    }
 
-    final child = loading
+    final child = widget.loading
         ? SizedBox(
             width: 18,
             height: 18,
@@ -703,12 +773,12 @@ class GlassButton extends StatelessWidget {
         : Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (icon != null) ...[
-                Icon(icon, size: 18, color: fg),
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 18, color: fg),
                 const SizedBox(width: 6),
               ],
               Text(
-                label,
+                widget.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: GlassText.headline(p).copyWith(color: fg),
@@ -716,48 +786,53 @@ class GlassButton extends StatelessWidget {
             ],
           );
 
-    final button = Opacity(
-      opacity: enabled ? 1 : 0.45,
-      child: GestureDetector(
-        onTap: enabled ? onPressed : null,
-        child: Container(
-          height: height,
-          width: expand ? double.infinity : null,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(
-            gradient: grad == null
-                ? null
-                : LinearGradient(
-                    colors: grad,
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-            color: fill,
-            borderRadius: BorderRadius.circular(GlassRadius.pill),
-            border: borderColor == null
-                ? null
-                : Border.all(color: borderColor, width: 0.8),
-            boxShadow: kind == GlassButtonKind.primary
-                ? [
-                    BoxShadow(
-                      color: p.accent.withValues(alpha: 0.28),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
+      onExit: enabled ? (_) => setState(() => _hovered = false) : null,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.45,
+        child: GestureDetector(
+          onTap: enabled ? widget.onPressed : null,
+          child: AnimatedContainer(
+            duration: GlassMotion.tint,
+            height: widget.height,
+            width: widget.expand ? double.infinity : null,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            decoration: BoxDecoration(
+              gradient: grad == null
+                  ? null
+                  : LinearGradient(
+                      colors: grad,
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
                     ),
-                  ]
-                : null,
+              color: fill,
+              borderRadius: BorderRadius.circular(GlassRadius.pill),
+              border: borderColor == null
+                  ? null
+                  : Border.all(color: borderColor, width: 0.8),
+              boxShadow: widget.kind == GlassButtonKind.primary
+                  ? [
+                      BoxShadow(
+                        color: p.accent.withValues(alpha: 0.28),
+                        blurRadius: 18,
+                        offset: const Offset(0, 6),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: child,
           ),
-          child: child,
         ),
       ),
     );
-    return button;
   }
 }
 
 /// 44pt 触控图标按钮。圆底默认半透明玻璃,可用于 AppBar。
-class GlassIconButton extends StatelessWidget {
+class GlassIconButton extends StatefulWidget {
   const GlassIconButton({
     super.key,
     required this.icon,
@@ -778,34 +853,62 @@ class GlassIconButton extends StatelessWidget {
   final double iconSize;
 
   @override
+  State<GlassIconButton> createState() => _GlassIconButtonState();
+}
+
+class _GlassIconButtonState extends State<GlassIconButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    final fg = onPressed == null ? p.textMuted : (color ?? p.textPrimary);
+    final enabled = widget.onPressed != null;
+    final hovered = _hovered && enabled;
+    final fg = enabled ? (widget.color ?? p.textPrimary) : p.textMuted;
     final btn = Semantics(
       button: true,
-      label: tooltip,
-      child: InkResponse(
-        onTap: onPressed,
-        radius: size / 2,
-        containedInkWell: true,
-        highlightShape: BoxShape.circle,
-        highlightColor: Colors.transparent,
-        child: Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: glass
-              ? BoxDecoration(
-                  color: p.chipFill,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: p.cardBorder, width: 0.8),
-                )
-              : null,
-          child: Icon(icon, size: iconSize, color: fg),
+      label: widget.tooltip,
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: enabled ? (_) => setState(() => _hovered = true) : null,
+        onExit: enabled ? (_) => setState(() => _hovered = false) : null,
+        child: InkResponse(
+          onTap: widget.onPressed,
+          mouseCursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          radius: widget.size / 2,
+          containedInkWell: true,
+          highlightShape: BoxShape.circle,
+          highlightColor: Colors.transparent,
+          child: AnimatedContainer(
+            duration: GlassMotion.tint,
+            width: widget.size,
+            height: widget.size,
+            alignment: Alignment.center,
+            decoration: (widget.glass || hovered)
+                ? BoxDecoration(
+                    // hover:圆形 accentTint 底;glass 态 hover 时叠加深。
+                    color: hovered
+                        ? Color.alphaBlend(
+                            p.accentTint.withValues(alpha: 0.65),
+                            widget.glass ? p.chipFill : Colors.transparent,
+                          )
+                        : p.chipFill,
+                    shape: BoxShape.circle,
+                    border: widget.glass
+                        ? Border.all(color: p.cardBorder, width: 0.8)
+                        : null,
+                  )
+                : null,
+            child: Icon(widget.icon, size: widget.iconSize, color: fg),
+          ),
         ),
       ),
     );
-    return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
+    return widget.tooltip == null
+        ? btn
+        : Tooltip(message: widget.tooltip!, child: btn);
   }
 }
 
@@ -957,9 +1060,8 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: IconButton(
-                        tooltip: MaterialLocalizations.of(
-                          context,
-                        ).backButtonTooltip,
+                        tooltip: MaterialLocalizations.of(context)
+                            .backButtonTooltip,
                         icon: Icon(
                           Icons.chevron_left_rounded,
                           size: 28,
@@ -982,9 +1084,8 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
                             title!,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: GlassText.headline(
-                              p,
-                            ).copyWith(color: fg, fontSize: 17),
+                            style: GlassText.headline(p)
+                                .copyWith(color: fg, fontSize: 17),
                           )),
               ),
             ),
@@ -1433,9 +1534,8 @@ class _GlassPopoverActionRow extends StatelessWidget {
                     action.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: GlassText.label(
-                      p,
-                    ).copyWith(color: fg, fontWeight: FontWeight.w500),
+                    style: GlassText.label(p)
+                        .copyWith(color: fg, fontWeight: FontWeight.w500),
                   ),
                 ),
               ],
