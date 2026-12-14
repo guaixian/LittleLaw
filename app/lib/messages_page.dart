@@ -103,9 +103,12 @@ class _MessagesPageState extends State<MessagesPage> {
           else
             SliverList(
               delegate: SliverChildBuilderDelegate(
-                (context, index) => _ConversationTile(
-                  summary: summaries[index],
-                  engine: engine,
+                (context, index) => _StaggerIn(
+                  index: index,
+                  child: _ConversationTile(
+                    summary: summaries[index],
+                    engine: engine,
+                  ),
                 ),
                 childCount: summaries.length,
               ),
@@ -147,29 +150,31 @@ class _ConversationTile extends StatelessWidget {
         ? Avatars.imageOf(engine, groupId: group.id)
         : Avatars.imageOf(engine, peerId: peer!.deviceId);
     final online = !isGroup && engine.isOnline(peer!.deviceId);
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: GlassSpace.gutter,
-        vertical: 2,
-      ),
-      child: GlassContainer(
-        radius: 18,
-        shadow: false,
-        padding: EdgeInsets.zero,
-        child: GlassRow(
-          minHeight: 68,
+    return Container(
+      color: p.cardTop,
+      child: Column(
+        children: [
+          GlassRow(
+          minHeight: 72,
           leading: Stack(
             clipBehavior: Clip.none,
             children: [
-              CircleAvatar(
-                radius: 23,
-                backgroundColor: p.accentTint,
-                backgroundImage: avatar,
+              Container(
+                width: 48,
+                height: 48,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: p.chipFill,
+                  borderRadius: BorderRadius.circular(11),
+                  image: avatar != null
+                      ? DecorationImage(image: avatar, fit: BoxFit.cover)
+                      : null,
+                ),
                 child: avatar == null
                     ? Icon(
                         isGroup ? Icons.groups_outlined : Icons.person_outline,
-                        color: p.accent,
-                        size: 22,
+                        color: p.textSecondary,
+                        size: 23,
                       )
                     : null,
               ),
@@ -214,7 +219,12 @@ class _ConversationTile extends StatelessWidget {
               );
             }
           },
-        ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 76),
+            child: Divider(height: 0.5, thickness: 0.5, color: p.separator),
+          ),
+        ],
       ),
     );
   }
@@ -241,5 +251,58 @@ class _ConversationTile extends StatelessWidget {
     return sameDay
         ? '${two(time.hour)}:${two(time.minute)}'
         : '${time.month}/${time.day}';
+  }
+}
+
+/// 列表入场:淡入 + 上移,stagger 40ms/行(上限 8 行)。
+class _StaggerIn extends StatefulWidget {
+  const _StaggerIn({required this.index, required this.child});
+  final int index;
+  final Widget child;
+  @override
+  State<_StaggerIn> createState() => _StaggerInState();
+}
+
+class _StaggerInState extends State<_StaggerIn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+  Timer? _delay;
+  @override
+  void initState() {
+    super.initState();
+    _delay = Timer(
+      Duration(milliseconds: 40 * widget.index.clamp(0, 8)),
+      () {
+        if (mounted) _c.forward();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final anim = CurvedAnimation(
+      parent: _c,
+      curve: const Cubic(0.22, 1, 0.36, 1),
+    );
+    return FadeTransition(
+      opacity: anim,
+      child: SlideTransition(
+        position: Tween<Offset>(
+          begin: const Offset(0, 0.06),
+          end: Offset.zero,
+        ).animate(anim),
+        child: widget.child,
+      ),
+    );
   }
 }

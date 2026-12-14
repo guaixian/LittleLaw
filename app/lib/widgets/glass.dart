@@ -1095,69 +1095,135 @@ class GlassNavBar extends StatelessWidget {
     required this.items,
     required this.index,
     required this.onChanged,
+    this.shrunk = false,
+    this.onExpand,
   });
 
   final List<GlassNavItem> items;
   final int index;
   final ValueChanged<int> onChanged;
 
+  /// 滚动收缩态(iOS 26 minimize):只留选中项小胶囊,点击展开。
+  final bool shrunk;
+  final VoidCallback? onExpand;
+
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
+    if (shrunk) {
+      final item = items[index];
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: GestureDetector(
+          onTap: onExpand,
+          child: GlassContainer(
+            height: 52,
+            radius: 26,
+            blur: true,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _GlassNavIcon(
+                  icon: item.icon,
+                  size: 22,
+                  color: p.accent,
+                  count: item.count,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  item.label,
+                  style: GlassText.label(p).copyWith(
+                    color: p.accent,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return GlassContainer(
       height: GlassNavMetrics.barHeight,
       radius: GlassNavMetrics.barRadius,
       blur: true,
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: Row(
-        children: [
-          for (var i = 0; i < items.length; i++)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  if (i == index) return;
-                  HapticFeedback.selectionClick();
-                  onChanged(i);
-                },
-                child: AnimatedContainer(
-                  duration: GlassMotion.tint,
-                  curve: Curves.easeOut,
-                  height: 46,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final slot = c.maxWidth / items.length;
+          return Stack(
+            children: [
+              // 选中滑块:弹簧曲线滑动(iOS 玻璃 tab 观感)。
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 420),
+                curve: const Cubic(0.32, 1.25, 0.42, 1),
+                left: slot * index + 3,
+                top: 8,
+                width: slot - 6,
+                height: 46,
+                child: DecoratedBox(
                   decoration: BoxDecoration(
-                    color: i == index ? p.accentTint : Colors.transparent,
+                    color: p.accentTint,
                     borderRadius: BorderRadius.circular(23),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      _GlassNavIcon(
-                        icon: items[i].icon,
-                        size: 22,
-                        color: i == index ? p.accent : p.textSecondary,
-                        count: items[i].count,
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        items[i].label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10,
-                          height: 1.1,
-                          fontWeight: i == index
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: i == index ? p.accent : p.textSecondary,
-                        ),
-                      ),
-                    ],
                   ),
                 ),
               ),
-            ),
-        ],
+              Row(
+                children: [
+                  for (var i = 0; i < items.length; i++)
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (i == index) return;
+                          HapticFeedback.selectionClick();
+                          onChanged(i);
+                        },
+                        child: SizedBox(
+                          height: GlassNavMetrics.barHeight,
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              AnimatedScale(
+                                scale: i == index ? 1.08 : 1.0,
+                                duration: const Duration(milliseconds: 320),
+                                curve: const Cubic(0.32, 1.4, 0.42, 1),
+                                child: _GlassNavIcon(
+                                  icon: items[i].icon,
+                                  size: 22,
+                                  color: i == index
+                                      ? p.accent
+                                      : p.textSecondary,
+                                  count: items[i].count,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                items[i].label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  height: 1.1,
+                                  fontWeight: i == index
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: i == index
+                                      ? p.accent
+                                      : p.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
