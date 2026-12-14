@@ -12,10 +12,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 圆角尺度。
 class GlassRadius {
   /// 内容卡/分组卡。
-  static const double card = 24;
+  static const double card = 16;
 
   /// 底部浮层(Sheet)。
-  static const double sheet = 34;
+  static const double sheet = 28;
 
   /// 输入框/搜索框。
   static const double field = 12;
@@ -94,6 +94,12 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     required this.warn,
     required this.serious,
     required this.critical,
+    required this.chatCanvas,
+    required this.navRail,
+    required this.selectedRow,
+    required this.hoverRow,
+    required this.bubbleMine,
+    required this.bubbleTheirs,
   });
 
   final Brightness brightness;
@@ -135,29 +141,26 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
   final Color serious;
   final Color critical;
 
+  // 中性面(去塑料重构:内容区实色,玻璃只在功能层)
+  final Color chatCanvas;
+  final Color navRail;
+  final Color selectedRow;
+  final Color hoverRow;
+  final Color bubbleMine;
+  final Color bubbleTheirs;
+
   bool get isDark => brightness == Brightness.dark;
 
-  LinearGradient get backgroundGradient => LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [gradientTop, gradientMid, gradientBottom],
-        stops: const [0.0, 0.55, 1.0],
-      );
+  LinearGradient get backgroundGradient =>
+      LinearGradient(colors: [canvas, canvas]);
 
-  /// 主操作渐变(主色 → 辅色)。
-  LinearGradient get accentGradient => LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [accent, accentAlt],
-      );
+  /// 主操作实色(去渐变:同色双停,兼容旧调用点)。
+  LinearGradient get accentGradient =>
+      LinearGradient(colors: [accent, accent]);
 
-  /// 玻璃面渐变:亮色用近白双色压平(避免 Impeller GLES 上半透明白发灰),
-  /// 暗色用两级深灰蓝。
-  LinearGradient get cardGradient => LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [cardTop, cardBottom],
-      );
+  /// 内容面实色。
+  LinearGradient get cardGradient =>
+      LinearGradient(colors: [cardTop, cardTop]);
 
   /// 浮层(Sheet/导航)用的半透明玻璃渐变。
   LinearGradient get veilGradient => LinearGradient(
@@ -176,74 +179,84 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
           : const Color(0xFF2E2A28);
 
   static GlassPalette light(Color primary, Color accent) {
-    const canvas = Color(0xFFF4F5FA);
     return GlassPalette(
       brightness: Brightness.light,
-      canvas: canvas,
-      gradientTop: const Color(0xFFFCFCFE),
-      gradientMid: const Color(0xFFEAEFFA),
-      gradientBottom: const Color(0xFFF8EEF5),
-      blobBlue: const Color(0xFF7FA6F0).withValues(alpha: 0.24),
-      blobPurple: const Color(0xFFB58AE8).withValues(alpha: 0.20),
-      blobPink: const Color(0xFFF5A8C0).withValues(alpha: 0.16),
+      canvas: const Color(0xFFF5F5F7),
+      gradientTop: const Color(0xFFF5F5F7),
+      gradientMid: const Color(0xFFF5F5F7),
+      gradientBottom: const Color(0xFFF5F5F7),
+      blobBlue: Colors.transparent,
+      blobPurple: Colors.transparent,
+      blobPink: Colors.transparent,
       accent: primary,
-      accentAlt: accent,
-      accentTint: primary.withValues(alpha: 0.12),
-      onAccent: onColorOf(primary),
-      textPrimary: const Color(0xFF0B0B0F),
-      textSecondary: const Color(0xFF5C5C66),
-      textMuted: const Color(0xFF8E8E96),
+      accentAlt: primary,
+      accentTint: primary.withValues(alpha: 0.10),
+      onAccent: Colors.white,
+      textPrimary: const Color(0xFF1C1C1E),
+      textSecondary: const Color(0xFF6E6E73),
+      textMuted: const Color(0xFFAEAEB2),
       separator: const Color(0xFF3C3C43).withValues(alpha: 0.12),
-      cardTop: const Color(0xFFFCFDFF),
-      cardBottom: const Color(0xFFF7F9FD),
-      cardBorder: Colors.white.withValues(alpha: 0.9),
-      cardShadowSoft: const Color(0xFF0B1020).withValues(alpha: 0.08),
-      cardShadowTight: const Color(0xFF0B1020).withValues(alpha: 0.04),
-      blurVeil: Colors.white.withValues(alpha: 0.72),
-      fieldFill: const Color(0xFF0B0B0F).withValues(alpha: 0.055),
-      chipFill: Colors.white.withValues(alpha: 0.55),
+      cardTop: Colors.white,
+      cardBottom: Colors.white,
+      cardBorder: const Color(0xFF3C3C43).withValues(alpha: 0.08),
+      cardShadowSoft: Colors.black.withValues(alpha: 0.06),
+      cardShadowTight: Colors.black.withValues(alpha: 0.04),
+      blurVeil: Colors.white.withValues(alpha: 0.66),
+      fieldFill: const Color(0xFF787880).withValues(alpha: 0.12),
+      chipFill: const Color(0xFF787880).withValues(alpha: 0.10),
       good: const Color(0xFF248A52),
       warn: const Color(0xFFB26A00),
       serious: const Color(0xFFC2571F),
       critical: const Color(0xFFD70015),
+      chatCanvas: const Color(0xFFEDEEF0),
+      navRail: const Color(0xFFECECEE),
+      selectedRow: const Color(0xFFE4E4E7),
+      hoverRow: const Color(0xFFF0F0F2),
+      bubbleMine: primary,
+      bubbleTheirs: Colors.white,
     );
   }
 
   static GlassPalette dark(Color primary, Color accent) {
-    // 暗色下把主色提亮一档,保证在深底上有足够对比。
     final lifted = Color.alphaBlend(
-      Colors.white.withValues(alpha: 0.12),
+      Colors.white.withValues(alpha: 0.14),
       primary,
     );
     return GlassPalette(
       brightness: Brightness.dark,
-      canvas: const Color(0xFF08090D),
-      gradientTop: const Color(0xFF0B0D14),
-      gradientMid: const Color(0xFF10131C),
-      gradientBottom: const Color(0xFF16121D),
-      blobBlue: const Color(0xFF5B8CFF).withValues(alpha: 0.22),
-      blobPurple: const Color(0xFF9B7BFF).withValues(alpha: 0.18),
-      blobPink: const Color(0xFFFF7BA8).withValues(alpha: 0.14),
+      canvas: Colors.black,
+      gradientTop: Colors.black,
+      gradientMid: Colors.black,
+      gradientBottom: Colors.black,
+      blobBlue: Colors.transparent,
+      blobPurple: Colors.transparent,
+      blobPink: Colors.transparent,
       accent: lifted,
-      accentAlt: accent,
-      accentTint: lifted.withValues(alpha: 0.18),
-      onAccent: onColorOf(lifted),
+      accentAlt: lifted,
+      accentTint: lifted.withValues(alpha: 0.16),
+      onAccent: Colors.white,
       textPrimary: const Color(0xFFF5F5F7),
-      textSecondary: const Color(0xFFA6A6AF),
-      textMuted: const Color(0xFF7A7A85),
+      textSecondary: const Color(0xFF98989F),
+      textMuted: const Color(0xFF636366),
       separator: Colors.white.withValues(alpha: 0.10),
-      cardTop: const Color(0xFF1C1F29),
-      cardBottom: const Color(0xFF151821),
-      cardBorder: Colors.white.withValues(alpha: 0.10),
-      cardShadowSoft: Colors.black.withValues(alpha: 0.36),
-      cardShadowTight: Colors.black.withValues(alpha: 0.22),
-      blurVeil: const Color(0xFF12141C).withValues(alpha: 0.62),
-      fieldFill: Colors.white.withValues(alpha: 0.07),
-      chipFill: Colors.white.withValues(alpha: 0.06),
-      good: const Color(0xFF3DD68C),
-      warn: const Color(0xFFFFB020),
-      serious: const Color(0xFFFF8A4C),
+      cardTop: const Color(0xFF1C1C1E),
+      cardBottom: const Color(0xFF1C1C1E),
+      cardBorder: Colors.white.withValues(alpha: 0.08),
+      cardShadowSoft: Colors.black.withValues(alpha: 0.40),
+      cardShadowTight: Colors.black.withValues(alpha: 0.25),
+      blurVeil: const Color(0xFF1C1C1E).withValues(alpha: 0.62),
+      fieldFill: const Color(0xFF787880).withValues(alpha: 0.24),
+      chipFill: const Color(0xFF787880).withValues(alpha: 0.18),
+      good: const Color(0xFF30D158),
+      warn: const Color(0xFFFF9F0A),
+      serious: const Color(0xFFFF7A45),
       critical: const Color(0xFFFF453A),
+      chatCanvas: const Color(0xFF0A0A0C),
+      navRail: const Color(0xFF141416),
+      selectedRow: const Color(0xFF2C2C2E),
+      hoverRow: const Color(0xFF232325),
+      bubbleMine: lifted,
+      bubbleTheirs: const Color(0xFF2C2C2E),
     );
   }
 
@@ -251,7 +264,7 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     final p = Theme.of(context).extension<GlassPalette>();
     if (p != null) return p;
     // 极端兜底(脱离 Theme 的预览/测试):默认浅色。
-    return light(const Color(0xFF6553E0), const Color(0xFFA78BFA));
+    return light(const Color(0xFF0A7CFF), const Color(0xFF0A7CFF));
   }
 
   @override
@@ -284,6 +297,12 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     Color? warn,
     Color? serious,
     Color? critical,
+    Color? chatCanvas,
+    Color? navRail,
+    Color? selectedRow,
+    Color? hoverRow,
+    Color? bubbleMine,
+    Color? bubbleTheirs,
   }) {
     return GlassPalette(
       brightness: brightness ?? this.brightness,
@@ -314,6 +333,12 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       warn: warn ?? this.warn,
       serious: serious ?? this.serious,
       critical: critical ?? this.critical,
+      chatCanvas: chatCanvas ?? this.chatCanvas,
+      navRail: navRail ?? this.navRail,
+      selectedRow: selectedRow ?? this.selectedRow,
+      hoverRow: hoverRow ?? this.hoverRow,
+      bubbleMine: bubbleMine ?? this.bubbleMine,
+      bubbleTheirs: bubbleTheirs ?? this.bubbleTheirs,
     );
   }
 
@@ -350,6 +375,12 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       warn: c(warn, other.warn),
       serious: c(serious, other.serious),
       critical: c(critical, other.critical),
+      chatCanvas: c(chatCanvas, other.chatCanvas),
+      navRail: c(navRail, other.navRail),
+      selectedRow: c(selectedRow, other.selectedRow),
+      hoverRow: c(hoverRow, other.hoverRow),
+      bubbleMine: c(bubbleMine, other.bubbleMine),
+      bubbleTheirs: c(bubbleTheirs, other.bubbleTheirs),
     );
   }
 }

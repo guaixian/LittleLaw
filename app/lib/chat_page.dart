@@ -2717,7 +2717,7 @@ class _MessageBubble extends StatelessWidget {
       message.read ? Icons.done_all : Icons.done,
       size: 13,
       color: message.read
-          ? (p.isDark ? Colors.lightBlueAccent : const Color(0xFF0B6BCB))
+          ? (mine ? p.onAccent.withValues(alpha: 0.9) : p.accent)
           : on.withValues(alpha: 0.6),
     );
   }
@@ -2745,8 +2745,7 @@ class _MessageBubble extends StatelessWidget {
       ),
       padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
       decoration: BoxDecoration(
-        gradient: mine ? p.accentGradient : null,
-        color: mine ? null : p.cardTop,
+        color: mine ? p.bubbleMine : p.bubbleTheirs,
         border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
         boxShadow: mine
             ? null
@@ -2758,10 +2757,10 @@ class _MessageBubble extends StatelessWidget {
                 ),
               ],
         borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 20 : 8),
-          topRight: Radius.circular(mine ? 8 : 20),
-          bottomLeft: const Radius.circular(20),
-          bottomRight: const Radius.circular(20),
+          topLeft: Radius.circular(mine ? 18 : 6),
+          topRight: Radius.circular(mine ? 6 : 18),
+          bottomLeft: const Radius.circular(18),
+          bottomRight: const Radius.circular(18),
         ),
       ),
       child: Column(
@@ -2936,8 +2935,7 @@ class _MessageBubble extends StatelessWidget {
       ),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        gradient: mine ? p.accentGradient : null,
-        color: mine ? null : p.cardTop,
+        color: mine ? p.bubbleMine : p.bubbleTheirs,
         border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
         borderRadius: BorderRadius.circular(18),
       ),
@@ -3204,8 +3202,7 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        gradient: widget.mine ? p.accentGradient : null,
-        color: widget.mine ? null : p.cardTop,
+        color: widget.mine ? p.bubbleMine : p.bubbleTheirs,
         border: widget.mine
             ? null
             : Border.all(color: p.cardBorder, width: 0.8),
