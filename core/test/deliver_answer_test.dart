@@ -22,6 +22,7 @@ void main() {
         deviceName: '邀请方A',
         platform: 'windows',
         fingerprint: a.identity.fingerprint,
+        certDer: Identity.derOfCertPem(a.identity.certPem),
         token: token,
         deviceModel: 'test',
       );
@@ -34,6 +35,7 @@ void main() {
         deviceName: '受邀方B',
         platform: 'windows',
         fingerprint: b.identity.fingerprint,
+        certDer: Identity.derOfCertPem(b.identity.certPem),
         token: token, // 回显
         deviceModel: 'test',
       ).encode();

@@ -377,6 +377,7 @@ class _ChatFixture {
         deviceName: 'Peer A',
         platform: 'test',
         fingerprint: _a.identity.fingerprint,
+        certDer: Identity.derOfCertPem(_a.identity.certPem),
         token: token,
       ),
     );

@@ -23,6 +23,7 @@ Future<void> pair(LittleLawEngine a, LittleLawEngine b,
       deviceName: nameA,
       platform: 'windows',
       fingerprint: a.identity.fingerprint,
+      certDer: Identity.derOfCertPem(a.identity.certPem),
       token: token);
   b.acceptRemoteOffer(OobBlob.decode(offer.encode()));
   a.acceptRemoteAnswer(OobBlob.decode(OobBlob(
@@ -31,6 +32,7 @@ Future<void> pair(LittleLawEngine a, LittleLawEngine b,
           deviceName: nameB,
           platform: 'windows',
           fingerprint: b.identity.fingerprint,
+          certDer: Identity.derOfCertPem(b.identity.certPem),
           token: token)
       .encode()));
 }

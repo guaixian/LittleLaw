@@ -94,6 +94,7 @@ void main() {
         deviceName: '远程A',
         platform: 'windows',
         fingerprint: a.identity.fingerprint,
+        certDer: Identity.derOfCertPem(a.identity.certPem),
         token: token,
       );
       // B 收到 offer(扫码/粘贴/NFC)→ 入账 A → 生成 answer。
@@ -105,6 +106,7 @@ void main() {
         deviceName: '远程B',
         platform: 'windows',
         fingerprint: b.identity.fingerprint,
+        certDer: Identity.derOfCertPem(b.identity.certPem),
         token: token, // 回显
       );
       // A 收到 answer → 校验回显 → 入账 B。

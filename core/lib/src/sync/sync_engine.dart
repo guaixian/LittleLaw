@@ -416,16 +416,22 @@ class SyncEngine extends pbg.SyncServiceBase {
     } else {
       store.deleteMessages(convId, msgIds);
     }
-    final deleted = pb.ChatDeleted(msgIds: msgIds, clearAll: clearAll);
+    // conv_peer 语义 = "接收方视角下的会话对方":
+    //  - 直发(target==convPeer):留空,接收方回退到信封发送者,即正确会话对方;
+    //  - 镜像(target 是我的设备):填 convPeer,使其落到与我对应设备的会话。
+    // 落库 payload 必须与线上包带同一个 wireConvPeer:对端离线时靠
+    // _replayOps 从 payload 重建,缺了它镜像删除重放后会落错会话。
+    final wireConvPeer = targetPeer == convPeer ? '' : convPeer;
+    final deleted = pb.ChatDeleted(
+      msgIds: msgIds,
+      clearAll: clearAll,
+      convPeer: wireConvPeer,
+    );
     final seq = store.appendOp(
       targetPeer,
       Op.typeDelete,
       deleted.writeToBuffer(),
     );
-    // 线上消息的 conv_peer 语义 = "接收方视角下的会话对方":
-    //  - 直发(target==convPeer):留空,接收方回退到信封发送者,即正确会话对方;
-    //  - 镜像(target 是我的设备):填 convPeer,使其落到与我对应设备的会话。
-    final wireConvPeer = targetPeer == convPeer ? '' : convPeer;
     _push(
       targetPeer,
       pb.Envelope(

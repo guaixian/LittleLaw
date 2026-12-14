@@ -51,6 +51,7 @@ void main() {
           deviceName: 'Peer A',
           platform: 'windows',
           fingerprint: a.identity.fingerprint,
+          certDer: Identity.derOfCertPem(a.identity.certPem),
           token: token,
         ),
       );
@@ -179,6 +180,7 @@ void main() {
           deviceName: 'Peer A',
           platform: 'windows',
           fingerprint: a.identity.fingerprint,
+          certDer: Identity.derOfCertPem(a.identity.certPem),
           token: token,
         ),
       );

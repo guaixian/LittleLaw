@@ -105,6 +105,7 @@ void main() {
         deviceName: '远程A',
         platform: 'windows',
         fingerprint: a.identity.fingerprint,
+        certDer: Identity.derOfCertPem(a.identity.certPem),
         token: token,
       );
       b.acceptRemoteOffer(OobBlob.decode(offer.encode()));
@@ -114,6 +115,7 @@ void main() {
         deviceName: '远程B',
         platform: 'windows',
         fingerprint: b.identity.fingerprint,
+        certDer: Identity.derOfCertPem(b.identity.certPem),
         token: token,
       );
       a.acceptRemoteAnswer(OobBlob.decode(answer.encode()));

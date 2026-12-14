@@ -236,9 +236,14 @@ class WebRtcLinkManager {
       await _flushEarlyIce(peerId, pending.pc);
       _armChannel(pending.dc, pending.pc, peer);
     } else if (kind == 'ice') {
-      // 已建链路:直接加候选;尚未 SRD(先收到 ice 后收到 offer/answer)
-      // 的候选先缓冲,等 _flushEarlyIce 统一补,避免整批丢失。
-      final active = _links[peerId]?.pc;
+      // 候选落点按生命周期查:在途 offer(_pendingRtc,answer 后、
+      // LinkAuth 前仍保留)→ 在途 answer(_rendezvousAnswerers,DC
+      // 打开前)→ 已建链路(_links,LinkAuth 后)。旧版只查 _links:
+      // answer 后、鉴权前到达的 trickle 候选全部进 _pendingIce
+      // 缓冲且无人再 flush,远程链路因此建不起来。
+      final active = _pendingRtc[peerId]?.pc ??
+          _rendezvousAnswerers[peerId] ??
+          _links[peerId]?.pc;
       if (active == null) {
         await _bufferIce(peerId, candidates);
         return;
@@ -308,7 +313,8 @@ class WebRtcLinkManager {
         flushTimer?.cancel();
         timeoutTimer?.cancel();
         _rendezvousAnswerers.remove(peerId);
-        _pendingIce.remove(peerId);
+        // 缓冲的早到候选补投到 pc(旧版直接丢弃)。
+        unawaited(_flushEarlyIce(peerId, pc!));
         _armChannel(dc, pc!, peer);
       };
       // 建连失败/对端放弃:30s 后释放 pc 与定时器(旧版只删本地 SDP
@@ -451,6 +457,7 @@ class WebRtcLinkManager {
       deviceName: engine.identity.deviceName,
       platform: Identity.platformName(),
       fingerprint: engine.identity.fingerprint,
+      certDer: Identity.derOfCertPem(engine.identity.certPem),
       token: token,
       deviceModel: engine.identity.deviceModel,
       sdp: _stripInlineCandidates(local.sdp!),
@@ -565,6 +572,7 @@ class WebRtcLinkManager {
       deviceName: engine.identity.deviceName,
       platform: Identity.platformName(),
       fingerprint: engine.identity.fingerprint,
+      certDer: Identity.derOfCertPem(engine.identity.certPem),
       token: blob.token, // 令牌原样回显
       deviceModel: engine.identity.deviceModel,
       sdp: local?.sdp == null ? null : _stripInlineCandidates(local!.sdp!),
@@ -704,6 +712,9 @@ class WebRtcLinkManager {
         });
         _links[peer.deviceId] =
             _ActiveLink(pc: pc, dc: dc, incoming: incoming);
+        // 兜底补投仍在缓冲的候选(如与 SRD 并发抛错被缓冲的条目);
+        // 此后 ice 帧经 _links 直达。缓冲为空时无操作。
+        unawaited(_flushEarlyIce(peer.deviceId, pc));
         _linkEvents.add(WebRtcLinkEvent(peer.deviceId, true));
         return;
       }

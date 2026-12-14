@@ -549,6 +549,7 @@ class LittleLawEngine {
           port,
           payload.tapToken,
           payload.fingerprint,
+          expectedDeviceId: payload.deviceId,
         );
       } catch (e) {
         lastError = e; // 尝试下一个地址候选
