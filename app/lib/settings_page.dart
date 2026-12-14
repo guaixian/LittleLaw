@@ -27,7 +27,8 @@ class SettingsPage extends StatefulWidget {
   /// 启动时加载持久化配置。
   static Future<List<String>> loadIceServers() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getStringList(_keyIceServers) ?? WebRtcLinkManager.defaultIceServers;
+    return prefs.getStringList(_keyIceServers) ??
+        WebRtcLinkManager.defaultIceServers;
   }
 
   /// 启动时加载中转服务器地址(空 = 内置公共服务)。
@@ -45,7 +46,8 @@ class SettingsPage extends StatefulWidget {
   /// TURN 用户名/密码(启动时加载,供 WebRTC 链路与音视频通话共用)。
   static Future<(String?, String?)> loadTurnCredentials() async {
     final prefs = await SharedPreferences.getInstance();
-    String? norm(String? v) => (v == null || v.trim().isEmpty) ? null : v.trim();
+    String? norm(String? v) =>
+        (v == null || v.trim().isEmpty) ? null : v.trim();
     return (
       norm(prefs.getString(_keyTurnUsername)),
       norm(prefs.getString(_keyTurnCredential)),
@@ -99,12 +101,14 @@ class _SettingsPageState extends State<SettingsPage> {
     final prefs = await SharedPreferences.getInstance();
     // 加载期间离开页面:控制器已 dispose,不再写入/setState。
     if (!mounted) return;
-    final servers = prefs.getStringList(SettingsPage._keyIceServers) ??
+    final servers =
+        prefs.getStringList(SettingsPage._keyIceServers) ??
         WebRtcLinkManager.defaultIceServers;
     _iceCtrl.text = servers.join('\n');
     _turnUserCtrl.text = prefs.getString(SettingsPage._keyTurnUsername) ?? '';
     _turnPassCtrl.text = prefs.getString(SettingsPage._keyTurnCredential) ?? '';
-    _rendezvousCtrl.text = prefs.getString(SettingsPage._keyRendezvousUrl) ?? '';
+    _rendezvousCtrl.text =
+        prefs.getString(SettingsPage._keyRendezvousUrl) ?? '';
     _upnpEnabled = prefs.getBool(SettingsPage._keyUpnpEnabled) ?? false;
     setState(() => _loaded = true);
   }
@@ -133,12 +137,14 @@ class _SettingsPageState extends State<SettingsPage> {
     await prefs.setBool(SettingsPage._keyUpnpEnabled, upnpEnabled);
     widget.rtc.iceServers = servers;
     widget.rtc.configureTurn(
-        username: turnUser.isEmpty ? null : turnUser,
-        credential: turnPass.isEmpty ? null : turnPass);
+      username: turnUser.isEmpty ? null : turnUser,
+      credential: turnPass.isEmpty ? null : turnPass,
+    );
     // 通话与链路共用同一份 TURN 凭据(旧版通话侧拿不到,打洞失败即断)。
     callManager?.configureTurn(
-        username: turnUser.isEmpty ? null : turnUser,
-        credential: turnPass.isEmpty ? null : turnPass);
+      username: turnUser.isEmpty ? null : turnUser,
+      credential: turnPass.isEmpty ? null : turnPass,
+    );
     showToast('已保存,中转服务器与 UPnP 设置在下次启动生效', type: ToastType.success);
   }
 
@@ -161,6 +167,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               GlassRow(
                 icon: Icons.cloud_outlined,
+                iconColor: const Color(0xFF2AABEE),
                 title: '中转服务器(可选)',
                 subtitle: _rcConnected ? '已连接' : '未连接',
                 trailing: StatusDot(
@@ -171,7 +178,11 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
-                    GlassSpace.lg, 4, GlassSpace.lg, GlassSpace.md),
+                  GlassSpace.lg,
+                  4,
+                  GlassSpace.lg,
+                  GlassSpace.md,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -192,8 +203,10 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               GlassRow(
                 icon: Icons.router_outlined,
+                iconColor: const Color(0xFF5AC8FA),
                 title: 'UPnP 端口映射',
-                subtitle: '在路由器上映射端口,获得公网直连端点。会公布当前公网 IP:端口,'
+                subtitle:
+                    '在路由器上映射端口,获得公网直连端点。会公布当前公网 IP:端口,'
                     '内容仍全程加密。默认关闭。',
                 trailing: Switch.adaptive(
                   value: _upnpEnabled,
@@ -208,7 +221,11 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(
-                    GlassSpace.lg, GlassSpace.sm, GlassSpace.lg, GlassSpace.sm),
+                  GlassSpace.lg,
+                  GlassSpace.sm,
+                  GlassSpace.lg,
+                  GlassSpace.sm,
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -243,7 +260,11 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(
-                GlassSpace.gutter, GlassSpace.md, GlassSpace.gutter, 0),
+              GlassSpace.gutter,
+              GlassSpace.md,
+              GlassSpace.gutter,
+              0,
+            ),
             child: GlassButton(
               label: '保存',
               icon: Icons.check_rounded,
@@ -256,6 +277,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               GlassRow(
                 icon: Icons.backup_outlined,
+                iconColor: const Color(0xFF0ACF83),
                 title: '创建备份',
                 subtitle: '打包身份、配对与聊天记录,口令加密',
                 chevron: !_backupBusy,
@@ -270,6 +292,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
               GlassRow(
                 icon: Icons.restore_outlined,
+                iconColor: const Color(0xFFFF9500),
                 title: '恢复备份',
                 subtitle: '沿用原身份,好友无需重新配对',
                 chevron: !_backupBusy,
@@ -282,6 +305,7 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               GlassRow(
                 icon: Icons.speed_outlined,
+                iconColor: const Color(0xFFFF9500),
                 title: '运行性能基准',
                 subtitle: '哈希 / 加密 / 签名吞吐与主线程阻塞(约 10 秒)',
                 chevron: !_benchBusy,
@@ -297,6 +321,7 @@ class _SettingsPageState extends State<SettingsPage> {
               for (final line in _benchLines)
                 GlassRow(
                   icon: Icons.bar_chart_outlined,
+                  iconColor: const Color(0xFFAF52DE),
                   title: line,
                 ),
             ],
@@ -356,21 +381,26 @@ class _SettingsPageState extends State<SettingsPage> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('确认恢复?'),
-          content: const Text('当前设备上的身份、配对与聊天记录将被备份内容'
-              '完全覆盖,恢复完成后应用将退出,重新打开即生效。'),
+          content: const Text(
+            '当前设备上的身份、配对与聊天记录将被备份内容'
+            '完全覆盖,恢复完成后应用将退出,重新打开即生效。',
+          ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消')),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
             FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('覆盖恢复')),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('覆盖恢复'),
+            ),
           ],
         ),
       );
       if (ok != true || !mounted) return;
-      final restored =
-          await BackupManager(widget.rtc.engine).restoreBackup(path, pass);
+      final restored = await BackupManager(
+        widget.rtc.engine,
+      ).restoreBackup(path, pass);
       if (restored) {
         showToast('恢复完成,应用即将退出', type: ToastType.success);
         await Future<void>.delayed(const Duration(seconds: 2));
@@ -453,8 +483,9 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
             controller: _ctrl,
             obscureText: true,
             autofocus: true,
-            textInputAction:
-                widget.confirm ? TextInputAction.next : TextInputAction.done,
+            textInputAction: widget.confirm
+                ? TextInputAction.next
+                : TextInputAction.done,
             onChanged: (_) => _clearError(),
             onSubmitted: widget.confirm ? null : (_) => _submit(),
             decoration: InputDecoration(
@@ -473,8 +504,10 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
             ),
             const Padding(
               padding: EdgeInsets.only(top: 8),
-              child: Text('口令丢失将无法恢复备份,请务必牢记。',
-                  style: TextStyle(fontSize: 12, color: Colors.red)),
+              child: Text(
+                '口令丢失将无法恢复备份,请务必牢记。',
+                style: TextStyle(fontSize: 12, color: Colors.red),
+              ),
             ),
           ],
           if (_error != null)
@@ -482,16 +515,19 @@ class _PassphraseDialogState extends State<_PassphraseDialog> {
               padding: const EdgeInsets.only(top: 8),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: Text(_error!,
-                    style: const TextStyle(fontSize: 12, color: Colors.red)),
+                child: Text(
+                  _error!,
+                  style: const TextStyle(fontSize: 12, color: Colors.red),
+                ),
               ),
             ),
         ],
       ),
       actions: [
         TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消')),
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
         FilledButton(onPressed: _submit, child: const Text('确定')),
       ],
     );

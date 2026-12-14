@@ -688,8 +688,9 @@ class _ChatPageState extends State<ChatPage> {
           : await widget.engine.sendFile(_convKey, path);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('发送失败: $e')));
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('发送失败: $e')));
       }
     }
   }
@@ -1052,8 +1053,9 @@ class _ChatPageState extends State<ChatPage> {
 
   void _copyMessage(Message m) {
     Clipboard.setData(ClipboardData(text: m.text));
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
   }
 
   void _copySelection() {
@@ -1065,8 +1067,9 @@ class _ChatPageState extends State<ChatPage> {
         .join('\n');
     if (texts.isNotEmpty) {
       Clipboard.setData(ClipboardData(text: texts));
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(L10n.t('chat.copiedToast'))));
     }
     setState(() => _selection.clear());
   }
@@ -1078,8 +1081,9 @@ class _ChatPageState extends State<ChatPage> {
         ? await widget.engine.deleteGroupMessages(_convKey, ids)
         : await widget.engine.deleteMessages(_convKey, ids);
     if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('已在双端删除 ${ids.length} 条消息')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已在双端删除 ${ids.length} 条消息')));
     }
   }
 
@@ -1297,47 +1301,47 @@ class _ChatPageState extends State<ChatPage> {
             },
           ),
           Center(
-        child: ConstrainedBox(
-          // 宽屏下聊天列限宽居中,避免气泡被拉成超长横条。
-          constraints: const BoxConstraints(maxWidth: 900),
-          child: Column(
-            children: [
-              Expanded(
-                // 量出聊天列实际宽存字段,气泡最大宽按列宽算(见
-                // _bubbleMaxWidth);窗口/栏宽变化时 LayoutBuilder
-                // 重建,列表项随之用新列宽重排。
-                child: LayoutBuilder(
-                  builder: (ctx, constraints) {
-                    _columnWidth = constraints.maxWidth;
-                    return _messages.isEmpty
-                        ? _emptyState()
-                        : GestureDetector(
-                            onTap: () => setState(() {}),
-                            behavior: HitTestBehavior.translucent,
-                            child: ListView.builder(
-                              controller: _scroll,
-                              padding: const EdgeInsets.fromLTRB(
-                                GlassSpace.md,
-                                GlassSpace.sm,
-                                GlassSpace.md,
-                                4,
-                              ),
-                              itemCount: _messages.length,
-                              itemBuilder: (ctx, i) =>
-                                  _buildItem(ctx, i, myId, engine),
-                            ),
-                          );
-                  },
-                ),
+            child: ConstrainedBox(
+              // 宽屏下聊天列限宽居中,避免气泡被拉成超长横条。
+              constraints: const BoxConstraints(maxWidth: 900),
+              child: Column(
+                children: [
+                  Expanded(
+                    // 量出聊天列实际宽存字段,气泡最大宽按列宽算(见
+                    // _bubbleMaxWidth);窗口/栏宽变化时 LayoutBuilder
+                    // 重建,列表项随之用新列宽重排。
+                    child: LayoutBuilder(
+                      builder: (ctx, constraints) {
+                        _columnWidth = constraints.maxWidth;
+                        return _messages.isEmpty
+                            ? _emptyState()
+                            : GestureDetector(
+                                onTap: () => setState(() {}),
+                                behavior: HitTestBehavior.translucent,
+                                child: ListView.builder(
+                                  controller: _scroll,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    GlassSpace.md,
+                                    GlassSpace.sm,
+                                    GlassSpace.md,
+                                    4,
+                                  ),
+                                  itemCount: _messages.length,
+                                  itemBuilder: (ctx, i) =>
+                                      _buildItem(ctx, i, myId, engine),
+                                ),
+                              );
+                      },
+                    ),
+                  ),
+                  // 墓碑会话(对端已解绑):不显示输入栏,给"删除会话"提示条。
+                  SafeArea(
+                    top: false,
+                    child: _peerGone ? _tombstoneBar() : _inputBar(),
+                  ),
+                ],
               ),
-              // 墓碑会话(对端已解绑):不显示输入栏,给"删除会话"提示条。
-              SafeArea(
-                top: false,
-                child: _peerGone ? _tombstoneBar() : _inputBar(),
-              ),
-            ],
-          ),
-        ),
+            ),
           ),
         ],
       ),
@@ -1937,8 +1941,9 @@ class _ChatPageState extends State<ChatPage> {
                 child: Text(
                   '录音中 ${(_recordMs / 1000).toStringAsFixed(1)}s',
                   maxLines: 1,
-                  style: GlassText.body(p)
-                      .copyWith(fontWeight: FontWeight.w600, color: p.critical),
+                  style: GlassText.body(
+                    p,
+                  ).copyWith(fontWeight: FontWeight.w600, color: p.critical),
                 ),
               ),
             ),
@@ -1959,213 +1964,203 @@ class _ChatPageState extends State<ChatPage> {
     }
     // 移动端输入栏玻璃悬浮(iOS 功能层),桌面嵌入实色(QQ/微信桌面式)。
     final inputColumn = Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              // + 按钮:展开/收起附件面板。
-              GlassIconButton(
-                tooltip: L10n.t('chat.attach'),
-                icon: Icons.add_rounded,
-                size: 40,
-                iconSize: 24,
-                color: p.textSecondary,
-                onPressed: _showAttachSheet,
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  // Enter 发送、Shift+Enter 换行:SingleActivator 默认
-                  // 要求修饰键全部释放,Shift+Enter 不匹配、自然换行。
-                  // 只绑硬件键盘事件,移动软键盘 Enter 仍是换行;
-                  // 外接键盘同样受益。IME 组合态(拼音选词)的 Enter
-                  // 不发送,交给输入法确认。
-                  child: CallbackShortcuts(
-                    bindings: {
-                      const SingleActivator(
-                        LogicalKeyboardKey.enter,
-                        includeRepeats: false,
-                      ): _sendOnEnter,
-                      const SingleActivator(
-                        LogicalKeyboardKey.numpadEnter,
-                        includeRepeats: false,
-                      ): _sendOnEnter,
-                    },
-                    child: TextField(
-                      controller: _input,
-                      focusNode: _inputFocus,
-                      // 嵌入式切会话按 key 重建即聚焦;隐藏保活时不抢焦点。
-                      autofocus: widget.embedded && widget.visible,
-                      minLines: 1,
-                      maxLines: 5,
-                      textCapitalization: TextCapitalization.sentences,
-                      style: GlassText.body(p),
-                      decoration: InputDecoration(
-                        hintText: widget.embedded
-                            ? 'Enter 发送，Shift+Enter 换行'
-                            : L10n.t('chat.inputHint'),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 2,
-                          vertical: 8,
-                        ),
-                        hintStyle: GlassText.body(p)
-                            .copyWith(color: p.textMuted),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            // + 按钮:展开/收起附件面板。
+            GlassIconButton(
+              tooltip: L10n.t('chat.attach'),
+              icon: Icons.add_rounded,
+              size: 40,
+              iconSize: 24,
+              color: p.textSecondary,
+              onPressed: _showAttachSheet,
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                // Enter 发送、Shift+Enter 换行:SingleActivator 默认
+                // 要求修饰键全部释放,Shift+Enter 不匹配、自然换行。
+                // 只绑硬件键盘事件,移动软键盘 Enter 仍是换行;
+                // 外接键盘同样受益。IME 组合态(拼音选词)的 Enter
+                // 不发送,交给输入法确认。
+                child: CallbackShortcuts(
+                  bindings: {
+                    const SingleActivator(
+                      LogicalKeyboardKey.enter,
+                      includeRepeats: false,
+                    ): _sendOnEnter,
+                    const SingleActivator(
+                      LogicalKeyboardKey.numpadEnter,
+                      includeRepeats: false,
+                    ): _sendOnEnter,
+                  },
+                  child: TextField(
+                    controller: _input,
+                    focusNode: _inputFocus,
+                    // 嵌入式切会话按 key 重建即聚焦;隐藏保活时不抢焦点。
+                    autofocus: widget.embedded && widget.visible,
+                    minLines: 1,
+                    maxLines: 5,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: GlassText.body(p),
+                    decoration: InputDecoration(
+                      hintText: widget.embedded
+                          ? 'Enter 发送，Shift+Enter 换行'
+                          : L10n.t('chat.inputHint'),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 2,
+                        vertical: 8,
                       ),
-                      // 桌面右键:系统菜单项,粘贴走统一入口(图/文件/文本)。
-                      contextMenuBuilder: _isDesktopPlatform
-                          ? (ctx, editable) => _pasteContextMenu(ctx, editable)
-                          : null,
-                      onTap: () {
-                        if (_attachOpen) {
-                          setState(() => _attachOpen = false);
-                        }
-                      },
-                      onSubmitted: (_) => _sendText(),
+                      hintStyle: GlassText.body(p).copyWith(color: p.textMuted),
                     ),
+                    // 桌面右键:系统菜单项,粘贴走统一入口(图/文件/文本)。
+                    contextMenuBuilder: _isDesktopPlatform
+                        ? (ctx, editable) => _pasteContextMenu(ctx, editable)
+                        : null,
+                    onTap: () {
+                      if (_attachOpen) {
+                        setState(() => _attachOpen = false);
+                      }
+                    },
+                    onSubmitted: (_) => _sendText(),
                   ),
                 ),
               ),
-              GlassIconButton(
-                tooltip: '表情',
-                icon: Icons.emoji_emotions_outlined,
-                size: 40,
-                iconSize: 22,
-                color: _emojiOpen ? p.accent : p.textSecondary,
-                onPressed: () => setState(() {
-                  _emojiOpen = !_emojiOpen;
-                  if (_emojiOpen) _attachOpen = false;
-                }),
-              ),
-              // 麦克风:点击开始录音,再点完成发送。
-              GlassIconButton(
-                tooltip: L10n.t('chat.voiceMsg'),
-                icon: Icons.mic_none_rounded,
-                size: 40,
-                iconSize: 21,
-                color: p.textSecondary,
-                onPressed: _toggleRecord,
-              ),
-              const SizedBox(width: 2),
-              // 发送:圆形渐变按钮;空输入置灰且不可点。
-              MouseRegion(
-                cursor: _hasText
-                    ? SystemMouseCursors.click
-                    : SystemMouseCursors.basic,
-                child: GestureDetector(
-                  onTap: _hasText ? _sendText : null,
-                  child: AnimatedContainer(
-                    duration: GlassMotion.tint,
-                    width: 40,
-                    height: 40,
-                    margin: const EdgeInsets.only(bottom: 1),
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: _hasText ? p.accentGradient : null,
-                      color: _hasText ? null : p.fieldFill,
-                      boxShadow: _hasText
-                          ? [
-                              BoxShadow(
-                                color: p.accent.withValues(alpha: 0.50),
-                                blurRadius: 18,
-                                offset: const Offset(0, 6),
-                              ),
-                              BoxShadow(
-                                color: const Color(0xFFE879F9)
-                                    .withValues(alpha: 0.35),
-                                blurRadius: 12,
-                                offset: const Offset(0, 2),
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Icon(
-                      Icons.arrow_upward_rounded,
-                      color: _hasText ? p.onAccent : p.textMuted,
-                      size: 20,
-                    ),
+            ),
+            GlassIconButton(
+              tooltip: '表情',
+              icon: Icons.emoji_emotions_outlined,
+              size: 40,
+              iconSize: 22,
+              color: _emojiOpen ? p.accent : p.textSecondary,
+              onPressed: () => setState(() {
+                _emojiOpen = !_emojiOpen;
+                if (_emojiOpen) _attachOpen = false;
+              }),
+            ),
+            // 麦克风:点击开始录音,再点完成发送。
+            GlassIconButton(
+              tooltip: L10n.t('chat.voiceMsg'),
+              icon: Icons.mic_none_rounded,
+              size: 40,
+              iconSize: 21,
+              color: p.textSecondary,
+              onPressed: _toggleRecord,
+            ),
+            const SizedBox(width: 2),
+            // 发送:圆形渐变按钮;空输入置灰且不可点。
+            MouseRegion(
+              cursor: _hasText
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              child: GestureDetector(
+                onTap: _hasText ? _sendText : null,
+                child: AnimatedContainer(
+                  duration: GlassMotion.tint,
+                  width: 40,
+                  height: 40,
+                  margin: const EdgeInsets.only(bottom: 1),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: _hasText ? p.accent : p.fieldFill,
+                  ),
+                  child: Icon(
+                    Icons.send_rounded,
+                    color: _hasText ? p.onAccent : p.textMuted,
+                    size: 20,
                   ),
                 ),
               ),
-            ],
-          ),
-          // 附件面板:在输入栏内联撑开。
-          AnimatedCrossFade(
-            duration: GlassMotion.sheet,
-            sizeCurve: Curves.easeOutCubic,
-            crossFadeState: _attachOpen
-                ? CrossFadeState.showFirst
-                : CrossFadeState.showSecond,
-            firstChild: _attachPanel(),
-            secondChild: const SizedBox.shrink(),
-          ),
-          AnimatedCrossFade(
-            duration: GlassMotion.sheet,
-            sizeCurve: Curves.easeOutCubic,
-            crossFadeState: _emojiOpen
-                ? CrossFadeState.showFirst
-                : CrossFadeState.showSecond,
-            firstChild: _emojiPanel(p),
-            secondChild: const SizedBox.shrink(),
-          ),
-        ],
+            ),
+          ],
+        ),
+        // 附件面板:在输入栏内联撑开。
+        AnimatedCrossFade(
+          duration: GlassMotion.sheet,
+          sizeCurve: Curves.easeOutCubic,
+          crossFadeState: _attachOpen
+              ? CrossFadeState.showFirst
+              : CrossFadeState.showSecond,
+          firstChild: _attachPanel(),
+          secondChild: const SizedBox.shrink(),
+        ),
+        AnimatedCrossFade(
+          duration: GlassMotion.sheet,
+          sizeCurve: Curves.easeOutCubic,
+          crossFadeState: _emojiOpen
+              ? CrossFadeState.showFirst
+              : CrossFadeState.showSecond,
+          firstChild: _emojiPanel(p),
+          secondChild: const SizedBox.shrink(),
+        ),
+      ],
     );
     final bar = widget.embedded
         ? GlassContainer(
             padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
-            radius: 26,
+            radius: 24,
             blur: true,
             child: inputColumn,
           )
         : GlassContainer(
             padding: const EdgeInsets.fromLTRB(4, 4, 5, 4),
-            radius: 28,
+            radius: 24,
             blur: true,
             child: inputColumn,
           );
-    // 聚焦辉光:外层彩虹渐变描边 + 柔光晕,AnimatedContainer 平滑进出。
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-      margin: const EdgeInsets.fromLTRB(
+    // Telegram 输入胶囊:玻璃底 + 发丝边,聚焦无辉光。
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
         GlassSpace.md,
         GlassSpace.xs,
         GlassSpace.md,
         GlassSpace.md,
-      ),
-      padding: const EdgeInsets.all(1.6),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(30),
-        gradient: _inputFocused ? p.glowGradient : null,
-        boxShadow: _inputFocused
-            ? [
-                BoxShadow(
-                  color: const Color(0xFF9B5CFF).withValues(alpha: 0.35),
-                  blurRadius: 26,
-                  offset: const Offset(0, 8),
-                ),
-                BoxShadow(
-                  color: const Color(0xFF38BDF8).withValues(alpha: 0.25),
-                  blurRadius: 18,
-                  offset: const Offset(0, 2),
-                ),
-              ]
-            : null,
       ),
       child: bar,
     );
   }
 
   static const _emojis = [
-    '😀', '😂', '🥰', '😍', '😎', '🤔', '😴', '🥳',
-    '👍', '👏', '🙏', '💪', '❤️', '🔥', '🎉', '✨',
-    '😢', '😭', '😡', '🤯', '👀', '🫡', '🤝', '💯',
-    '🐱', '🐶', '🌸', '🍰', '☕', '🎮', '📷', '🚀',
+    '😀',
+    '😂',
+    '🥰',
+    '😍',
+    '😎',
+    '🤔',
+    '😴',
+    '🥳',
+    '👍',
+    '👏',
+    '🙏',
+    '💪',
+    '❤️',
+    '🔥',
+    '🎉',
+    '✨',
+    '😢',
+    '😭',
+    '😡',
+    '🤯',
+    '👀',
+    '🫡',
+    '🤝',
+    '💯',
+    '🐱',
+    '🐶',
+    '🌸',
+    '🍰',
+    '☕',
+    '🎮',
+    '📷',
+    '🚀',
   ];
 
   Widget _emojiPanel(GlassPalette p) {
@@ -2608,11 +2603,17 @@ class _TimeDivider extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: GlassSpace.md),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
-          color: p.chipFill,
+          color: Colors.black.withValues(alpha: p.isDark ? 0.35 : 0.22),
           borderRadius: BorderRadius.circular(GlassRadius.pill),
-          border: Border.all(color: p.cardBorder, width: 0.8),
         ),
-        child: Text(text, style: GlassText.caption2(p)),
+        child: Text(
+          text,
+          style: const TextStyle(
+            fontSize: 12,
+            color: Colors.white,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
       ),
     );
   }
@@ -2820,7 +2821,7 @@ class _MessageBubble extends StatelessWidget {
   Widget _statusIcon(BuildContext context) {
     if (!mine) return const SizedBox.shrink();
     final p = GlassPalette.of(context);
-    final on = p.onAccent;
+    final on = p.isDark ? Colors.white : const Color(0xFF5DBB63);
     if (message.sendState == Message.sendFailed) {
       return GestureDetector(
         onTap: onResend,
@@ -2841,9 +2842,7 @@ class _MessageBubble extends StatelessWidget {
     return Icon(
       message.read ? Icons.done_all : Icons.done,
       size: 13,
-      color: message.read
-          ? (mine ? p.onAccent.withValues(alpha: 0.9) : p.accent)
-          : on.withValues(alpha: 0.6),
+      color: message.read ? on : on.withValues(alpha: 0.6),
     );
   }
 
@@ -2863,29 +2862,27 @@ class _MessageBubble extends StatelessWidget {
   }
 
   Widget _textBubble(BuildContext context, GlassPalette p) {
-    final on = p.onAccent;
+    final on = p.onBubbleMine;
     return Container(
       constraints: BoxConstraints(
         maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
-        gradient: mine ? p.accentGradient : p.cardGradient,
-        border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
+        // Telegram 气泡:自己浅绿(深色蓝灰)/对方白,小尾角,无辉光。
+        color: mine ? p.bubbleMine : p.bubbleTheirs,
         boxShadow: [
           BoxShadow(
-            color: mine
-                ? p.accent.withValues(alpha: 0.38)
-                : p.cardShadowSoft,
-            blurRadius: mine ? 18 : 14,
-            offset: const Offset(0, 6),
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 4,
+            offset: const Offset(0, 1),
           ),
         ],
         borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 22 : 7),
-          topRight: Radius.circular(mine ? 7 : 22),
-          bottomLeft: const Radius.circular(22),
-          bottomRight: const Radius.circular(22),
+          topLeft: Radius.circular(mine ? 18 : 6),
+          topRight: Radius.circular(mine ? 6 : 18),
+          bottomLeft: const Radius.circular(18),
+          bottomRight: const Radius.circular(18),
         ),
       ),
       child: Column(
@@ -2904,7 +2901,9 @@ class _MessageBubble extends StatelessWidget {
                 _timeText(message.createdAtMs),
                 style: TextStyle(
                   fontSize: 10,
-                  color: mine ? on.withValues(alpha: 0.78) : p.textMuted,
+                  color: mine
+                      ? (p.isDark ? Colors.white70 : const Color(0xFF5DBB63))
+                      : p.textMuted,
                 ),
               ),
               if (mine) ...[const SizedBox(width: 3), _statusIcon(context)],
@@ -3051,9 +3050,11 @@ class _MessageBubble extends StatelessWidget {
   Widget _fileCard(BuildContext context, GlassPalette p) {
     final transferring =
         progress != null && progress!.state == TransferProgress.stateRunning;
-    final on = p.onAccent;
+    final on = p.onBubbleMine;
     final fg = mine ? on : p.textPrimary;
-    final fgDim = mine ? on.withValues(alpha: 0.78) : p.textMuted;
+    final fgDim = mine
+        ? (p.isDark ? Colors.white70 : const Color(0xFF5DBB63))
+        : p.textMuted;
     return Container(
       constraints: BoxConstraints(
         maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
@@ -3074,7 +3075,9 @@ class _MessageBubble extends StatelessWidget {
               Icon(
                 Icons.insert_drive_file_outlined,
                 size: 32,
-                color: mine ? on : p.accent,
+                color: mine
+                    ? (p.isDark ? Colors.white : const Color(0xFF5DBB63))
+                    : p.accent,
               ),
               const SizedBox(width: 10),
               Flexible(
@@ -3084,8 +3087,9 @@ class _MessageBubble extends StatelessWidget {
                     Text(
                       message.fileName ?? '文件',
                       overflow: TextOverflow.ellipsis,
-                      style: GlassText.body(p)
-                          .copyWith(fontWeight: FontWeight.w500, color: fg),
+                      style: GlassText.body(
+                        p,
+                      ).copyWith(fontWeight: FontWeight.w500, color: fg),
                     ),
                     Text(
                       _fileSizeText(message.fileSize),
@@ -3236,8 +3240,9 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
       // vault .llenc，必须继续走原有 plaintextPathFor，不能搬移密文。
       if (widget.message.senderId == engine.identity.deviceId) {
         final storedPath = widget.message.filePath;
-        final persistentPath = await VoiceMessageFiles(engine.dataDir)
-            .resolveOutgoingPath(storedPath);
+        final persistentPath = await VoiceMessageFiles(
+          engine.dataDir,
+        ).resolveOutgoingPath(storedPath);
         if (persistentPath == null) return;
         if (persistentPath != storedPath) {
           // file_path 是本端簿记、不参与同步；同时修正 DB，重启后的
@@ -3319,7 +3324,7 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    final on = p.onAccent;
+    final on = p.onBubbleMine;
     final fgDim = widget.mine ? on.withValues(alpha: 0.78) : p.textMuted;
     final dur = _durationText(
       widget.message.durationMs > 0 ? widget.message.durationMs : 1000,
@@ -3424,7 +3429,6 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
   }
 }
 
-
 /// 气泡弹簧入场:每条消息只播一次(静态已见集,滚动回看不重播),
 /// 从发送侧下角缩放浮起,带轻微过冲。
 class _BubbleIn extends StatefulWidget {
@@ -3481,8 +3485,7 @@ class _BubbleInState extends State<_BubbleIn>
       opacity: CurvedAnimation(parent: _c, curve: Curves.easeOut),
       child: ScaleTransition(
         scale: Tween<double>(begin: 0.88, end: 1).animate(anim),
-        alignment:
-            widget.mine ? Alignment.bottomRight : Alignment.bottomLeft,
+        alignment: widget.mine ? Alignment.bottomRight : Alignment.bottomLeft,
         child: SlideTransition(
           position: Tween<Offset>(
             begin: const Offset(0, 0.08),
