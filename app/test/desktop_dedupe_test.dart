@@ -31,10 +31,10 @@ void main() {
       expect(find.text('还没有会话'), findsOneWidget);
       expect(find.text(L10n.t('devices.nearby')), findsNothing);
       expect(find.text(L10n.t('devices.paired')), findsNothing);
-      // 汉堡菜单 + 搜索胶囊各一份,无图标栏。
+      // 汉堡菜单 + 搜索胶囊各一份,左侧导航栏常驻。
       expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.search_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.settings_outlined), findsNothing);
+      expect(find.byIcon(Icons.search_rounded), findsNWidgets(2));
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget); // 左侧导航栏
 
       // 发现页:经汉堡菜单进入,标题只出现一次,无身份卡指纹。
       await tester.tap(find.byIcon(Icons.menu_rounded));

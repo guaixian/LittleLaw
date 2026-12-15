@@ -13,6 +13,7 @@ import 'smart_qr.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 引导包展示组件:
 ///  - 【单码模式】数据 ≤ 单张二维码容量时默认:一张完整大码(自适应放大);
@@ -212,7 +213,7 @@ class _BlobDisplayState extends State<BlobDisplay> {
                 const SizedBox(width: 8),
                 GestureDetector(
                   onTap: () => setState(() => _autoPlay = !_autoPlay),
-                  child: Icon(
+                  child: AppGlyph(
                     _autoPlay
                         ? Icons.pause_circle_outline
                         : Icons.play_circle_outline,

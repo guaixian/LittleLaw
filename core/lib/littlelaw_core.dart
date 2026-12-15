@@ -47,6 +47,7 @@ export 'src/crypto/file_vault.dart' show FileVault;
 export 'src/sync/sync_engine.dart'
     show
         EngineEvent,
+        PeerLinkKind,
         MessageAdded,
         MessagesDeleted,
         ClipboardReceived,
@@ -601,11 +602,40 @@ class LittleLawEngine {
 
   // ------------------------------------------------------------ 聊天
 
-  Future<Message> sendText(String peerId, String text) =>
-      sync.sendText(peerId, text);
+  Future<Message> sendText(
+    String peerId,
+    String text, {
+    String entities = '',
+    int expireAfterSec = 0,
+  }) => sync.sendText(
+    peerId,
+    text,
+    entities: entities,
+    expireAfterSec: expireAfterSec,
+  );
 
-  Future<Message> sendFile(String peerId, String filePath, {int? kind}) =>
-      transfer.sendFileTo(peerId, filePath, kind: kind);
+  Future<bool> editMessage(Message m, String text, {String entities = ''}) =>
+      sync.editMessage(m, text, entities: entities);
+
+  Future<Message> sendFile(
+    String peerId,
+    String filePath, {
+    int? kind,
+    String caption = '',
+    String entities = '',
+    String albumId = '',
+    bool spoiler = false,
+    int expireAfterSec = 0,
+  }) => transfer.sendFileTo(
+    peerId,
+    filePath,
+    kind: kind,
+    caption: caption,
+    entities: entities,
+    albumId: albumId,
+    spoiler: spoiler,
+    expireAfterSec: expireAfterSec,
+  );
 
   Future<void> deleteMessages(
     String peerId,
@@ -636,6 +666,18 @@ class LittleLawEngine {
   Peer? peerById(String deviceId) => store.getPeer(deviceId);
 
   bool isOnline(String peerId) => sync.isOnline(peerId);
+
+  PeerLinkKind linkKind(String peerId) => sync.linkKind(peerId);
+
+  bool get rendezvousConnected => sync.rendezvousConnected;
+
+  List<Message> listFileMessages({int limit = 500}) =>
+      store.listFileMessages(limit: limit);
+
+  List<Message> listMediaMessages(String convId, {int limit = 500}) =>
+      store.listMediaMessages(convId, limit: limit);
+
+  ({int count, int bytes}) fileStorageStats() => store.fileStorageStats();
 
   String convIdOf(String peerId) => Store.convIdFor(identity.deviceId, peerId);
 
@@ -934,11 +976,35 @@ class LittleLawEngine {
 
   Group? groupById(String groupId) => store.getGroup(groupId);
 
-  Future<Message> sendGroupText(String groupId, String text) =>
-      sync.sendGroupText(groupId, text);
+  Future<Message> sendGroupText(
+    String groupId,
+    String text, {
+    String entities = '',
+    int expireAfterSec = 0,
+  }) => sync.sendGroupText(
+    groupId,
+    text,
+    entities: entities,
+    expireAfterSec: expireAfterSec,
+  );
 
-  Future<Message> sendGroupFile(String groupId, String filePath) =>
-      transfer.sendGroupFileTo(groupId, filePath);
+  Future<Message> sendGroupFile(
+    String groupId,
+    String filePath, {
+    String caption = '',
+    String entities = '',
+    String albumId = '',
+    bool spoiler = false,
+    int expireAfterSec = 0,
+  }) => transfer.sendGroupFileTo(
+    groupId,
+    filePath,
+    caption: caption,
+    entities: entities,
+    albumId: albumId,
+    spoiler: spoiler,
+    expireAfterSec: expireAfterSec,
+  );
 
   Future<Message> sendGroupFileAs(
     String groupId,

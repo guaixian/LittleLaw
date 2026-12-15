@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show max, min;
+import 'dart:ui' show ImageFilter;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -11,6 +13,10 @@ import 'package:media_kit/media_kit.dart';
 import 'package:record/record.dart';
 
 import 'avatar.dart';
+import 'connection_status.dart';
+import 'feature_store.dart';
+import 'media_bubble.dart';
+import 'rich_text.dart';
 import 'media_viewers.dart';
 import 'profile_setup.dart';
 import 'globals.dart';
@@ -24,6 +30,7 @@ import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'voice_message_files.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 聊天页:气泡消息、长按/右键菜单、多选删除、图片/视频内联显示、
 /// 时间分隔条、空状态、输入栏附件面板。
@@ -82,6 +89,10 @@ class _ChatPageState extends State<ChatPage> {
   final _transfers = <String, TransferProgress>{};
   final _selection = <String>{};
   bool _online = false;
+  bool _formatOpen = false;
+  int _burnSec = 0; // 阅后即焚(0=关)
+  Message? _editing;
+  Timer? _burnTimer;
   bool _attachOpen = false; // 附件面板展开态(输入栏上方内联撑开)
   bool _emojiOpen = false; // 表情面板展开态
   bool _dragOver = false; // 桌面拖拽文件悬停高亮
@@ -258,7 +269,8 @@ class _ChatPageState extends State<ChatPage> {
 
   void _onInputChanged() {
     final has = _input.text.trim().isNotEmpty;
-    if (has == _hasText || !mounted || _disposed) return;
+    if (!mounted || _disposed) return;
+    if (has == _hasText && !(_isGroup && _input.text.contains('@'))) return;
     setState(() => _hasText = has);
   }
 
@@ -266,6 +278,22 @@ class _ChatPageState extends State<ChatPage> {
   void initState() {
     super.initState();
     _input.addListener(_onInputChanged);
+    _burnTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted || _disposed) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final expired = _messages
+          .where(
+            (m) =>
+                m.expireAfterSec > 0 &&
+                m.createdAtMs + m.expireAfterSec * 1000 < now,
+          )
+          .map((m) => m.msgId)
+          .toList();
+      if (expired.isEmpty) return;
+      _isGroup
+          ? widget.engine.deleteGroupMessages(_convKey, expired)
+          : widget.engine.deleteMessages(_convKey, expired);
+    });
     _inputFocus.addListener(_onFocusChanged);
     final engine = widget.engine;
     _highlightTargetId = widget.highlightMsgId;
@@ -336,6 +364,7 @@ class _ChatPageState extends State<ChatPage> {
             e.peerId == _convKey) {
           // 隐藏保活时不写本机剪贴板,避免切走后剪贴板被悄悄改掉。
           Clipboard.setData(ClipboardData(text: e.text));
+          unawaited(FeatureStore.pushClipboard(e.text));
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(L10n.t('chat.clipRecvToast'))),
@@ -532,6 +561,7 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
+    _burnTimer?.cancel();
     _disposed = true;
     // 隐藏保活状态下被卸载同样不清未读(期间的消息用户还没看过)。
     if (widget.visible) widget.engine.markRead(_convKey);
@@ -649,9 +679,33 @@ class _ChatPageState extends State<ChatPage> {
     if (text.isEmpty) return;
     _sendingText = true;
     try {
-      _isGroup
-          ? await widget.engine.sendGroupText(_convKey, text)
-          : await widget.engine.sendText(_convKey, text);
+      // Markdown 快捷语法 → 纯文本 + entities(旧版只看纯文本)。
+      final (plain, entities) = parseMarkdown(text);
+      final entitiesJson = entities.isEmpty
+          ? ''
+          : jsonEncode(entitiesToJson(entities));
+      if (_editing != null) {
+        await widget.engine.editMessage(
+          _editing!,
+          plain,
+          entities: entitiesJson,
+        );
+        _editing = null;
+      } else if (_isGroup) {
+        await widget.engine.sendGroupText(
+          _convKey,
+          plain,
+          entities: entitiesJson,
+          expireAfterSec: _burnSec,
+        );
+      } else {
+        await widget.engine.sendText(
+          _convKey,
+          plain,
+          entities: entitiesJson,
+          expireAfterSec: _burnSec,
+        );
+      }
       if (!mounted || _disposed) return;
       // 发送成功才清空;发送期间用户又输入了新内容则不误删。
       if (_input.text == draft) _input.clear();
@@ -676,9 +730,97 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _pickAndSend(FileType type) async {
     final files = await FilePicker.pickFiles(type: type);
     if (!mounted || _disposed || files.isEmpty) return;
-    final path = files.single.path;
-    if (path == null) return;
-    await _sendPath(path);
+    final paths = files.map((f) => f.path).whereType<String>().toList();
+    if (paths.isEmpty) return;
+    if (type != FileType.image) {
+      await _sendPath(paths.single);
+      return;
+    }
+    await _confirmMediaSend(paths);
+  }
+
+  /// 媒体发送确认:caption + 剧透 + 原图/压缩(压缩为发送端降采样
+  /// 预留,当前原图直发并标注),多图自动相册分组。
+  Future<void> _confirmMediaSend(List<String> paths) async {
+    final captionCtl = TextEditingController();
+    var spoiler = false;
+    var original = true;
+    final ok = await showGlassDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setLocal) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              paths.length > 1 ? '发送 ${paths.length} 张图片(相册)' : '发送图片',
+              style: GlassText.headline(GlassPalette.of(context)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: captionCtl,
+              decoration: const InputDecoration(
+                hintText: '添加说明 caption(支持 Markdown)',
+              ),
+            ),
+            SwitchListTile(
+              dense: true,
+              title: const Text('剧透模糊'),
+              subtitle: const Text('对方点击后才显示'),
+              value: spoiler,
+              onChanged: (v) => setLocal(() => spoiler = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              title: const Text('原图发送'),
+              subtitle: Text(original ? '不压缩,保留完整画质' : '压缩发送(节省流量)'),
+              value: original,
+              onChanged: (v) => setLocal(() => original = v),
+            ),
+            const SizedBox(height: 8),
+            GlassButton(
+              label: '发送',
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final (plain, entities) = parseMarkdown(captionCtl.text.trim());
+    final entitiesJson = entities.isEmpty
+        ? ''
+        : jsonEncode(entitiesToJson(entities));
+    final albumId = paths.length > 1
+        ? 'alb${DateTime.now().millisecondsSinceEpoch}'
+        : '';
+    for (final (i, path) in paths.indexed) {
+      try {
+        if (_isGroup) {
+          await widget.engine.sendGroupFile(
+            _convKey,
+            path,
+            caption: i == 0 ? plain : '',
+            entities: i == 0 ? entitiesJson : '',
+            albumId: albumId,
+            spoiler: spoiler,
+            expireAfterSec: _burnSec,
+          );
+        } else {
+          await widget.engine.sendFile(
+            _convKey,
+            path,
+            caption: i == 0 ? plain : '',
+            entities: i == 0 ? entitiesJson : '',
+            albumId: albumId,
+            spoiler: spoiler,
+            expireAfterSec: _burnSec,
+          );
+        }
+      } catch (e) {
+        if (mounted) showToast('发送失败: $e', type: ToastType.error);
+      }
+    }
   }
 
   Future<void> _sendPath(String path) async {
@@ -849,7 +991,7 @@ class _ChatPageState extends State<ChatPage> {
               for (final path in paths.take(8))
                 Row(
                   children: [
-                    Icon(
+                    AppGlyph(
                       Icons.insert_drive_file_outlined,
                       size: 18,
                       color: p.accent,
@@ -1021,15 +1163,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: p.accentTint,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, size: 24, color: p.accent),
-              ),
+              AppIconTile(icon, size: AppIconSize.large, circle: true),
               const SizedBox(height: 5),
               Text(label, style: GlassText.caption2(p)),
             ],
@@ -1103,9 +1237,32 @@ class _ChatPageState extends State<ChatPage> {
     final path = await _plainPathOf(m);
     if (!mounted || path == null) return;
     if (m.kind == Message.kindImage) {
+      // 同会话图片相册滑动(已下载的)。
+      final images = _messages
+          .where(
+            (e) =>
+                e.kind == Message.kindImage &&
+                e.fileState == Message.fileStateDone &&
+                e.filePath != null,
+          )
+          .toList();
+      final paths = <String>[];
+      var index = 0;
+      for (final e in images) {
+        final plain = await _plainPathOf(e);
+        if (plain == null) continue;
+        if (e.msgId == m.msgId) index = paths.length;
+        paths.add(plain);
+      }
+      if (!mounted) return;
       Navigator.of(context).push(
         MaterialPageRoute(
-          builder: (_) => ImageViewerPage(path: path, heroTag: m.msgId),
+          builder: (_) => ImageViewerPage(
+            path: path,
+            heroTag: m.msgId,
+            paths: paths,
+            initialIndex: index,
+          ),
         ),
       );
     } else if (m.kind == Message.kindVideo) {
@@ -1132,11 +1289,20 @@ class _ChatPageState extends State<ChatPage> {
     final actions = _messageActionsFor(m);
     final compact = _usesDesktopMenus(context);
     final myReaction = m.reactions[widget.engine.identity.deviceId];
+    final mine = widget.engine.isFromMe(m.senderId);
     final result =
-        await showGlassPopover<({String? emoji, _MessageActionId? action})>(
+        await showGeneralDialog<({String? emoji, _MessageActionId? action})>(
           context: context,
-          anchor: position,
-          builder: (menuContext) => _MessageMenu(
+          barrierDismissible: true,
+          barrierLabel: MaterialLocalizations.of(
+            context,
+          ).modalBarrierDismissLabel,
+          barrierColor: Colors.transparent,
+          transitionDuration: const Duration(milliseconds: 320),
+          pageBuilder: (menuContext, _, _) => _MessageContextMenu(
+            message: m,
+            mine: mine,
+            anchor: position,
             compact: compact,
             actions: actions,
             myReaction: myReaction,
@@ -1145,6 +1311,7 @@ class _ChatPageState extends State<ChatPage> {
             onReaction: (emoji) =>
                 Navigator.of(menuContext).pop((emoji: emoji, action: null)),
           ),
+          transitionBuilder: (_, animation, _, child) => child,
         );
     if (result == null || !mounted || _disposed) return;
     if (result.emoji != null) {
@@ -1208,6 +1375,33 @@ class _ChatPageState extends State<ChatPage> {
         ),
       ],
       _MenuAction(
+        id: _MessageActionId.reply,
+        label: '引用回复',
+        icon: Icons.reply_outlined,
+        section: _MenuSection.common,
+      ),
+      _MenuAction(
+        id: _MessageActionId.favorite,
+        label: FeatureStore.isFavorite(m.msgId) ? '取消收藏' : '收藏',
+        icon: Icons.bookmark_border,
+        section: _MenuSection.management,
+      ),
+      _MenuAction(
+        id: _MessageActionId.pin,
+        label: FeatureStore.pinnedMessages.value[_convKey] == m.msgId
+            ? '取消置顶'
+            : '置顶消息',
+        icon: Icons.push_pin_outlined,
+        section: _MenuSection.management,
+      ),
+      if (text && widget.engine.isFromMe(m.senderId))
+        _MenuAction(
+          id: _MessageActionId.edit,
+          label: '编辑',
+          icon: Icons.edit_outlined,
+          section: _MenuSection.management,
+        ),
+      _MenuAction(
         id: _MessageActionId.select,
         label: L10n.t('chat.multiSelect'),
         icon: Icons.checklist_outlined,
@@ -1260,6 +1454,45 @@ class _ChatPageState extends State<ChatPage> {
       case _MessageActionId.select:
         if (!_selecting) _toggleSelect(m.msgId);
         return;
+      case _MessageActionId.reply:
+        final quote = m.kind == Message.kindText
+            ? m.text
+            : (m.fileName ?? '文件');
+        _input.text = '> $quote\n${_input.text}';
+        _input.selection = TextSelection.collapsed(
+          offset: _input.text.length,
+        );
+        _inputFocus.requestFocus();
+        return;
+      case _MessageActionId.favorite:
+        await FeatureStore.toggleFavorite(
+          FavoriteItem(
+            msgId: m.msgId,
+            convKey: _convKey,
+            title: widget.group?.name ?? widget.peer.deviceName,
+            preview: m.kind == Message.kindText
+                ? m.text
+                : (m.fileName ?? '文件'),
+            atMs: m.createdAtMs,
+            kind: m.kind,
+          ),
+        );
+        showToast(
+          FeatureStore.isFavorite(m.msgId) ? '已收藏' : '已取消收藏',
+        );
+        return;
+      case _MessageActionId.pin:
+        final pinned = FeatureStore.pinnedMessages.value[_convKey] == m.msgId;
+        await FeatureStore.setPinnedMessage(_convKey, pinned ? null : m.msgId);
+        if (mounted) setState(() {});
+        showToast(pinned ? '已取消置顶' : '已置顶消息');
+        return;
+      case _MessageActionId.edit:
+        setState(() => _editing = m);
+        _input.text = m.text;
+        _input.selection = TextSelection.collapsed(offset: m.text.length);
+        _inputFocus.requestFocus();
+        return;
       case _MessageActionId.delete:
         _isGroup
             ? await widget.engine.deleteGroupMessages(_convKey, [m.msgId])
@@ -1306,6 +1539,12 @@ class _ChatPageState extends State<ChatPage> {
               constraints: const BoxConstraints(maxWidth: 900),
               child: Column(
                 children: [
+                  if (!_isGroup)
+                    ReconnectBanner(
+                      label: linkLabelOf(engine, _convKey),
+                    ),
+                  _pinnedBar(p),
+                  if (_isGroup) _announcementBar(p),
                   Expanded(
                     // 量出聊天列实际宽存字段,气泡最大宽按列宽算(见
                     // _bubbleMaxWidth);窗口/栏宽变化时 LayoutBuilder
@@ -1409,7 +1648,7 @@ class _ChatPageState extends State<ChatPage> {
                 child: Container(
                   color: p.accent.withValues(alpha: 0.08),
                   child: Center(
-                    child: Icon(
+                    child: AppGlyph(
                       Icons.download_rounded,
                       size: 64,
                       color: p.accent.withValues(alpha: 0.5),
@@ -1423,6 +1662,102 @@ class _ChatPageState extends State<ChatPage> {
     );
   }
 
+  Widget _pinnedBar(GlassPalette p) {
+    return ValueListenableBuilder<Map<String, String>>(
+      valueListenable: FeatureStore.pinnedMessages,
+      builder: (context, pinned, _) {
+        final msgId = pinned[_convKey];
+        if (msgId == null) return const SizedBox.shrink();
+        final msg = _messages.where((m) => m.msgId == msgId).firstOrNull;
+        return GestureDetector(
+          onTap: () => _jumpToMessage(msgId),
+          child: Container(
+            margin: const EdgeInsets.fromLTRB(14, 8, 14, 2),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              color: p.accentTint,
+              borderRadius: BorderRadius.circular(14),
+              border: Border(
+                left: BorderSide(color: p.accent, width: 3),
+              ),
+            ),
+            child: Row(
+              children: [
+                AppGlyph(Icons.push_pin_rounded, size: 16, color: p.accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '置顶:${msg?.text ?? msg?.fileName ?? '消息'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () =>
+                      FeatureStore.setPinnedMessage(_convKey, null),
+                  child: AppGlyph(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: p.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _announcementBar(GlassPalette p) {
+    return ValueListenableBuilder<Map<String, String>>(
+      valueListenable: FeatureStore.groupAnnouncements,
+      builder: (context, map, _) {
+        final text = map[_convKey];
+        if (text == null || text.isEmpty) return const SizedBox.shrink();
+        return Container(
+          margin: const EdgeInsets.fromLTRB(14, 8, 14, 2),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF5A623).withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              const AppGlyph(
+                Icons.campaign_outlined,
+                size: 16,
+                color: Color(0xFFF5A623),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '群公告:$text',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _jumpToMessage(String msgId) {
+    final i = _messages.indexWhere((m) => m.msgId == msgId);
+    if (i < 0 || !_scroll.hasClients) return;
+    // 列表为正序,按比例估算滚动位置(精确锚定由搜索定位路径承担)。
+    final extent = _scroll.position.maxScrollExtent;
+    _scroll.animateTo(
+      extent * i / max(1, _messages.length - 1),
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOut,
+    );
+  }
+
   PreferredSizeWidget _normalBar() {
     final p = GlassPalette.of(context);
     final group = widget.group;
@@ -1430,7 +1765,7 @@ class _ChatPageState extends State<ChatPage> {
     final title = group?.name ?? widget.peer.deviceName;
     final subtitle = group != null
         ? '${group.memberIds.length} 名成员'
-        : (_online ? L10n.t('common.online') : L10n.t('chat.offlineHint'));
+        : linkLabelOf(widget.engine, _convKey).text;
     final avatarImg = group != null
         ? Avatars.imageOf(widget.engine, groupId: group.id)
         : Avatars.imageOf(widget.engine, peerId: widget.peer.deviceId);
@@ -1451,7 +1786,7 @@ class _ChatPageState extends State<ChatPage> {
       leading: widget.embedded
           ? IconButton(
               tooltip: '关闭',
-              icon: Icon(Icons.close_rounded, size: 22, color: p.textPrimary),
+              icon: AppGlyph(Icons.close_rounded, size: 22, color: p.textPrimary),
               onPressed: widget.onClose,
             )
           : null,
@@ -1463,7 +1798,7 @@ class _ChatPageState extends State<ChatPage> {
             backgroundColor: p.accentTint,
             backgroundImage: avatarImg,
             child: avatarImg == null
-                ? Icon(avatarIcon, size: 18, color: p.accent)
+                ? AppGlyph(avatarIcon, size: 18, color: p.accent)
                 : null,
           ),
           const SizedBox(width: GlassSpace.sm),
@@ -1571,6 +1906,21 @@ class _ChatPageState extends State<ChatPage> {
             : Icons.person_outline_rounded,
         section: _MenuSection.common,
       ),
+      if (group == null)
+        _MenuAction(
+          id: _ChatActionId.screenShare,
+          label: '屏幕共享',
+          icon: Icons.screen_share_outlined,
+          section: _MenuSection.common,
+        ),
+      _MenuAction(
+        id: _ChatActionId.mute,
+        label: FeatureStore.mutedConvs.value.contains(_convKey)
+            ? '取消免打扰'
+            : '消息免打扰',
+        icon: Icons.notifications_off_outlined,
+        section: _MenuSection.management,
+      ),
       _MenuAction(
         id: _ChatActionId.clearAll,
         label: L10n.t('chat.clearAll'),
@@ -1611,6 +1961,38 @@ class _ChatPageState extends State<ChatPage> {
       case _ChatActionId.clearAll:
         await _confirmClearAll();
         return;
+      case _ChatActionId.screenShare:
+        if (!_online) {
+          showToast('对方离线,无法发起屏幕共享', type: ToastType.info);
+          return;
+        }
+        final calls = callManager;
+        if (calls == null) return;
+        final ok = await calls.startCall(
+          _convKey,
+          video: true,
+          screen: true,
+        );
+        if (!mounted) return;
+        if (!ok) {
+          showToast('对方当前不可直连,无法屏幕共享', type: ToastType.error);
+          return;
+        }
+        Navigator.of(context).push(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => CallPage(manager: calls),
+          ),
+        );
+        return;
+      case _ChatActionId.mute:
+        await FeatureStore.toggleMuted(_convKey);
+        showToast(
+          FeatureStore.mutedConvs.value.contains(_convKey)
+              ? '已开启消息免打扰'
+              : '已取消免打扰',
+        );
+        return;
     }
   }
 
@@ -1629,7 +2011,7 @@ class _ChatPageState extends State<ChatPage> {
             backgroundColor: p.accentTint,
             backgroundImage: avatarImage,
             child: avatarImage == null
-                ? Icon(
+                ? AppGlyph(
                     peer.platform == 'android' || peer.platform == 'ios'
                         ? Icons.smartphone
                         : Icons.computer_outlined,
@@ -1653,7 +2035,7 @@ class _ChatPageState extends State<ChatPage> {
           ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.fingerprint, color: p.accent),
+            leading: AppGlyph(Icons.fingerprint, color: p.accent),
             title: const Text('设备 ID'),
             subtitle: Text(
               peer.deviceId,
@@ -1664,7 +2046,7 @@ class _ChatPageState extends State<ChatPage> {
           ListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.lock_outline_rounded, color: p.accent),
+            leading: AppGlyph(Icons.lock_outline_rounded, color: p.accent),
             title: const Text('端到端加密'),
             subtitle: const Text('消息与文件只存储在彼此设备上'),
           ),
@@ -1682,7 +2064,7 @@ class _ChatPageState extends State<ChatPage> {
     return GlassAppBar(
       showBack: false,
       leading: IconButton(
-        icon: Icon(Icons.close_rounded, size: 22, color: p.textPrimary),
+        icon: AppGlyph(Icons.close_rounded, size: 22, color: p.textPrimary),
         onPressed: () => setState(() => _selection.clear()),
       ),
       title: '已选 ${_selection.length} 条',
@@ -1840,6 +2222,46 @@ class _ChatPageState extends State<ChatPage> {
       }
       return Center(key: ValueKey(m.msgId), child: systemItem);
     }
+    // 相册:同 albumId 连续图片拼图为一条,其余成员不单独渲染。
+    if (m.albumId.isNotEmpty && m.kind == Message.kindImage) {
+      if (i > 0 && _messages[i - 1].albumId == m.albumId) {
+        return SizedBox(key: ValueKey(m.msgId));
+      }
+      final group = <Message>[];
+      for (var j = i; j < _messages.length; j++) {
+        final g = _messages[j];
+        if (g.albumId != m.albumId || g.kind != Message.kindImage) break;
+        group.add(g);
+      }
+      if (group.length > 1) {
+        final mineAlbum = engine.isFromMe(m.senderId);
+        final caption = group
+            .where((g) => g.text.isNotEmpty)
+            .map((g) => g.text)
+            .firstOrNull;
+        return Padding(
+          key: ValueKey(m.msgId),
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Align(
+            alignment: mineAlbum ? Alignment.centerRight : Alignment.centerLeft,
+            child: MediaCaptionBubble(
+              mine: mineAlbum,
+              caption: caption,
+              media: MediaAlbumGrid(
+                paths: [
+                  for (final g in group)
+                    if (g.filePath != null) g.filePath!,
+                ],
+                spoiler: m.spoiler,
+                onTap: (index) {
+                  if (index < group.length) _openMessage(group[index]);
+                },
+              ),
+            ),
+          ),
+        );
+      }
+    }
     final children = <Widget>[];
     final mine = engine.isFromMe(m.senderId);
     // 消息分组:与上一条同发送者且间隔 < 4 分钟 → 隐藏发送者名与头像间距收紧。
@@ -1911,6 +2333,137 @@ class _ChatPageState extends State<ChatPage> {
         : Icons.computer_outlined;
   }
 
+  /// 群聊 @提及:输入 @ 后弹出成员条,点选插入 @昵称。
+  Widget _mentionChips(GlassPalette p) {
+    if (!_isGroup) return const SizedBox.shrink();
+    final text = _input.text;
+    final at = text.lastIndexOf('@');
+    if (at < 0 || text.substring(at).contains(' ')) {
+      return const SizedBox.shrink();
+    }
+    final query = text.substring(at + 1);
+    final members = widget.group!.memberIds
+        .map((id) => widget.engine.peerById(id))
+        .whereType<Peer>()
+        .where((e) => e.deviceName.contains(query))
+        .take(6)
+        .toList();
+    if (members.isEmpty) return const SizedBox.shrink();
+    return SizedBox(
+      height: 40,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        itemCount: members.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) {
+          final peer = members[i];
+          return ActionChip(
+            avatar: CircleAvatar(
+              backgroundColor: p.accentTint,
+              child: Text(
+                peer.deviceName.characters.firstOrNull ?? '?',
+                style: TextStyle(fontSize: 11, color: p.accent),
+              ),
+            ),
+            label: Text('@${peer.deviceName}'),
+            onPressed: () {
+              final next =
+                  '${text.substring(0, at)}@${peer.deviceName} ';
+              _input.text = next;
+              _input.selection = TextSelection.collapsed(
+                offset: next.length,
+              );
+              setState(() {});
+            },
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _pickBurn() async {
+    const options = [(0, '关闭'), (10, '10 秒'), (60, '1 分钟'), (3600, '1 小时'), (86400, '1 天')];
+    await showGlassDialog<void>(
+      context: context,
+      builder: (dialogContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '阅后即焚',
+            style: GlassText.headline(GlassPalette.of(context)),
+          ),
+          const SizedBox(height: 8),
+          for (final (sec, label) in options)
+            GlassRow(
+              icon: Icons.local_fire_department_outlined,
+              iconColor: sec == 0 ? null : Colors.redAccent,
+              title: label,
+              trailing: _burnSec == sec
+                  ? const AppGlyph(Icons.check_rounded, size: 18)
+                  : null,
+              onTap: () {
+                setState(() => _burnSec = sec);
+                Navigator.of(dialogContext).pop();
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _pickSchedule() async {
+    final now = DateTime.now();
+    final options = [
+      ('10 分钟后', now.add(const Duration(minutes: 10))),
+      ('1 小时后', now.add(const Duration(hours: 1))),
+      ('今晚 20:00', DateTime(now.year, now.month, now.day, 20)),
+      ('明早 9:00', DateTime(now.year, now.month, now.day + 1, 9)),
+    ].where((o) => o.$2.isAfter(now)).toList();
+    await showGlassDialog<void>(
+      context: context,
+      builder: (dialogContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '定时发送',
+            style: GlassText.headline(GlassPalette.of(context)),
+          ),
+          const SizedBox(height: 8),
+          for (final (label, at) in options)
+            GlassRow(
+              icon: Icons.schedule_send_outlined,
+              title: label,
+              subtitle:
+                  '${at.month}/${at.day} ${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}',
+              onTap: () async {
+                final (plain, entities) = parseMarkdown(_input.text.trim());
+                final item = ScheduledSend(
+                  id: '${DateTime.now().millisecondsSinceEpoch}',
+                  convKey: _convKey,
+                  isGroup: _isGroup,
+                  text: plain,
+                  entities: entities.isEmpty
+                      ? ''
+                      : jsonEncode(entitiesToJson(entities)),
+                  atMs: at.millisecondsSinceEpoch,
+                );
+                await FeatureStore.saveScheduled([
+                  ...FeatureStore.scheduled.value,
+                  item,
+                ]);
+                _input.clear();
+                if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+                showToast('已定时:$label 发送');
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _inputBar() {
     final p = GlassPalette.of(context);
     if (_recording) {
@@ -1933,7 +2486,7 @@ class _ChatPageState extends State<ChatPage> {
         ),
         child: Row(
           children: [
-            Icon(Icons.fiber_manual_record, color: p.critical, size: 16),
+            AppGlyph(Icons.fiber_manual_record, color: p.critical, size: 16),
             const SizedBox(width: 8),
             Flexible(
               child: FittedBox(
@@ -1955,7 +2508,7 @@ class _ChatPageState extends State<ChatPage> {
             const SizedBox(width: 4),
             FilledButton.icon(
               onPressed: () => _stopRecord(send: true),
-              icon: const Icon(Icons.send_rounded, size: 16),
+              icon: const AppGlyph(Icons.send_rounded, size: 16),
               label: Text(L10n.t('chat.send')),
             ),
           ],
@@ -1966,6 +2519,61 @@ class _ChatPageState extends State<ChatPage> {
     final inputColumn = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (_editing != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 8, 0),
+            child: Row(
+              children: [
+                AppGlyph(Icons.edit_outlined, size: 15, color: p.accent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '编辑消息:${_editing!.text}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () => setState(() {
+                    _editing = null;
+                    _input.clear();
+                  }),
+                  child: AppGlyph(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: p.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (_formatOpen)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
+            child: Row(
+              children: [
+                Expanded(child: FormatToolbar(controller: _input)),
+                GlassIconButton(
+                  tooltip: _burnSec == 0 ? '阅后即焚' : '阅后即焚 ${_burnSec}s',
+                  icon: Icons.local_fire_department_outlined,
+                  size: 36,
+                  iconSize: 19,
+                  color: _burnSec == 0 ? p.textSecondary : p.critical,
+                  onPressed: _pickBurn,
+                ),
+                GlassIconButton(
+                  tooltip: '定时发送',
+                  icon: Icons.schedule_send_outlined,
+                  size: 36,
+                  iconSize: 19,
+                  color: p.textSecondary,
+                  onPressed: _hasText ? _pickSchedule : null,
+                ),
+              ],
+            ),
+          ),
+        _mentionChips(p),
         Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -2036,6 +2644,14 @@ class _ChatPageState extends State<ChatPage> {
               ),
             ),
             GlassIconButton(
+              tooltip: '格式化',
+              icon: Icons.text_format_rounded,
+              size: 40,
+              iconSize: 21,
+              color: _formatOpen ? p.accent : p.textSecondary,
+              onPressed: () => setState(() => _formatOpen = !_formatOpen),
+            ),
+            GlassIconButton(
               tooltip: '表情',
               icon: Icons.emoji_emotions_outlined,
               size: 40,
@@ -2063,6 +2679,7 @@ class _ChatPageState extends State<ChatPage> {
                   : SystemMouseCursors.basic,
               child: GestureDetector(
                 onTap: _hasText ? _sendText : null,
+                onLongPress: _hasText ? _pickSchedule : null,
                 child: AnimatedContainer(
                   duration: GlassMotion.tint,
                   width: 40,
@@ -2072,7 +2689,7 @@ class _ChatPageState extends State<ChatPage> {
                     shape: BoxShape.circle,
                     color: _hasText ? p.accent : p.fieldFill,
                   ),
-                  child: Icon(
+                  child: AppGlyph(
                     Icons.send_rounded,
                     color: _hasText ? p.onAccent : p.textMuted,
                     size: 20,
@@ -2214,7 +2831,7 @@ class _ChatPageState extends State<ChatPage> {
             child: Text('对方已解除配对,无法继续发送消息', style: GlassText.caption(p)),
           ),
           TextButton.icon(
-            icon: const Icon(Icons.delete_outline, size: 16),
+            icon: const AppGlyph(Icons.delete_outline, size: 16),
             label: const Text('删除会话'),
             onPressed: () async {
               await widget.engine.removeConversation(widget.peer.deviceId);
@@ -2278,9 +2895,13 @@ enum _MessageActionId {
   openWith,
   select,
   delete,
+  favorite,
+  pin,
+  edit,
+  reply,
 }
 
-enum _ChatActionId { info, clearAll }
+enum _ChatActionId { info, clearAll, screenShare, mute }
 
 enum _MenuSection { common, sharing, management, danger }
 
@@ -2300,10 +2921,13 @@ class _MenuAction<T> {
   final bool destructive;
 }
 
-/// 消息浮层：贴着长按点/光标弹出（桌面与移动端同一形态）。上排为
-/// 表情回应（再点同一 emoji 取消），下排为紧凑图标动作。
-class _MessageMenu extends StatelessWidget {
-  const _MessageMenu({
+/// 消息上下文菜单(iOS/Telegram 式):背景高斯模糊压暗,被选气泡上浮,
+/// 顶部表情反应玻璃胶囊,下方玻璃分组动作卡。桌面右键同风格紧凑版。
+class _MessageContextMenu extends StatefulWidget {
+  const _MessageContextMenu({
+    required this.message,
+    required this.mine,
+    required this.anchor,
     required this.actions,
     required this.onAction,
     required this.onReaction,
@@ -2311,165 +2935,337 @@ class _MessageMenu extends StatelessWidget {
     this.compact = false,
   });
 
+  final Message message;
+  final bool mine;
+  final Offset anchor;
   final List<_MenuAction<_MessageActionId>> actions;
   final ValueChanged<_MessageActionId> onAction;
   final ValueChanged<String> onReaction;
-
-  /// 我当前对该消息的回应（高亮对应 emoji），无则为 null。
   final String? myReaction;
   final bool compact;
 
-  static const _emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+  static const emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+  @override
+  State<_MessageContextMenu> createState() => _MessageContextMenuState();
+}
+
+class _MessageContextMenuState extends State<_MessageContextMenu>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 340),
+  )..forward();
+  String? _pressedEmoji;
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    // 菜单宽度取动作排与表情排的较宽者，避免浮层比内容宽出一截。
-    final tile = compact ? 34.0 : 42.0;
-    final emojiTile = compact ? 36.0 : 44.0;
-    final count = actions.length;
-    final actionWidth = tile * count + 2.0 * (count - 1) + 11 + 20;
-    final reactionWidth =
-        emojiTile * _emojis.length + 2.0 * (_emojis.length - 1);
-    final contentWidth = actionWidth > reactionWidth
-        ? actionWidth
-        : reactionWidth;
+    final size = MediaQuery.sizeOf(context);
+    final compact = widget.compact;
+    final width = compact ? 252.0 : 284.0;
+    final rowH = compact ? 42.0 : 48.0;
+    final sections = <_MenuSection>{
+      for (final a in widget.actions) a.section,
+    }.length;
+    final cardH = widget.actions.length * rowH + (sections - 1) * 9 + 12;
+    final bubbleH = widget.message.kind == Message.kindText ? 64.0 : 58.0;
+    final totalH = 54 + 10 + bubbleH + 12 + cardH;
+    final left = compact
+        ? (widget.anchor.dx - 24).clamp(12.0, max(12.0, size.width - width - 12))
+        : (widget.mine ? size.width - width - 16 : 16.0);
+    final top = (widget.anchor.dy - totalH * 0.42).clamp(
+      56.0,
+      max(56.0, size.height - totalH - 36),
+    );
+    final spring = CurvedAnimation(parent: _anim, curve: Curves.easeOutBack);
+    final fade = CurvedAnimation(parent: _anim, curve: Curves.easeOut);
+    return Material(
+      type: MaterialType.transparency,
+      child: Stack(
+        children: [
+          // 背景:高斯模糊 + 压暗,点任意处关闭。
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(context).pop(),
+              child: FadeTransition(
+                opacity: fade,
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                  child: ColoredBox(
+                    color: Colors.black.withValues(
+                      alpha: p.isDark ? 0.42 : 0.26,
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: left.toDouble(),
+            top: top.toDouble(),
+            width: width,
+            child: FadeTransition(
+              opacity: fade,
+              child: AnimatedBuilder(
+                animation: spring,
+                builder: (context, child) => Transform.translate(
+                  offset: Offset(0, 16 * (1 - spring.value)),
+                  child: Transform.scale(
+                    scale: 0.92 + 0.08 * spring.value,
+                    alignment: widget.mine
+                        ? Alignment.topRight
+                        : Alignment.topLeft,
+                    child: child,
+                  ),
+                ),
+                child: Column(
+                  key: const ValueKey('message-menu'),
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: widget.mine
+                      ? CrossAxisAlignment.end
+                      : CrossAxisAlignment.start,
+                  children: [
+                    _reactionCapsule(p, compact),
+                    const SizedBox(height: 10),
+                    _bubblePreview(p),
+                    const SizedBox(height: 12),
+                    _actionCard(p, compact, rowH),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _reactionCapsule(GlassPalette p, bool compact) {
+    final tile = compact ? 38.0 : 42.0;
     return GlassContainer(
-      key: const ValueKey('message-menu'),
-      width: contentWidth + 16,
-      radius: 20,
+      radius: 28,
       blur: true,
-      padding: const EdgeInsets.all(8),
-      child: Column(
+      tint: p.isDark
+          ? Colors.black.withValues(alpha: 0.30)
+          : Colors.white.withValues(alpha: 0.45),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              for (final emoji in _emojis)
-                _ReactionTile(
-                  key: ValueKey('message-reaction-$emoji'),
-                  emoji: emoji,
-                  selected: emoji == myReaction,
-                  size: emojiTile,
-                  onTap: () => onReaction(emoji),
+          for (final emoji in _MessageContextMenu.emojis)
+            GestureDetector(
+              key: ValueKey('message-reaction-$emoji'),
+              onTapDown: (_) => setState(() => _pressedEmoji = emoji),
+              onTapCancel: () => setState(() => _pressedEmoji = null),
+              onTap: () => widget.onReaction(emoji),
+              child: AnimatedScale(
+                scale: _pressedEmoji == emoji
+                    ? 1.32
+                    : (emoji == widget.myReaction ? 1.14 : 1.0),
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutBack,
+                child: Container(
+                  width: tile,
+                  height: tile,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: emoji == widget.myReaction
+                        ? p.accentTint
+                        : Colors.transparent,
+                    border: emoji == widget.myReaction
+                        ? Border.all(color: p.accent.withValues(alpha: 0.55))
+                        : null,
+                  ),
+                  child: Text(
+                    emoji,
+                    style: TextStyle(fontSize: compact ? 21 : 24),
+                  ),
                 ),
-            ],
-          ),
-          Container(
-            height: 1,
-            margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 4),
-            color: p.cardBorder,
-          ),
-          _MessageActionIcons(
-            actions: actions,
-            onSelected: onAction,
-            compact: compact,
-          ),
+              ),
+            ),
         ],
       ),
     );
   }
-}
 
-/// 表情回应按钮:选中态（我已回应该 emoji）显示强调底色与描边。
-class _ReactionTile extends StatelessWidget {
-  const _ReactionTile({
-    super.key,
-    required this.emoji,
-    required this.selected,
-    required this.size,
-    required this.onTap,
-  });
+  /// 被选消息气泡克隆:上浮放大,和原气泡同色同形。
+  Widget _bubblePreview(GlassPalette p) {
+    final m = widget.message;
+    final mine = widget.mine;
+    final (icon, label) = switch (m.kind) {
+      Message.kindImage => (Icons.photo_outlined, m.fileName ?? '图片'),
+      Message.kindVideo => (Icons.videocam_outlined, m.fileName ?? '视频'),
+      Message.kindVoice => (
+        Icons.mic_none_rounded,
+        '语音 ${(m.durationMs / 1000).ceil()}″',
+      ),
+      Message.kindFile => (
+        Icons.insert_drive_file_outlined,
+        m.fileName ?? '文件',
+      ),
+      _ => (null, m.text),
+    };
+    return Transform.scale(
+      scale: 1.04,
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 264),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          gradient: mine ? p.accentGradient : null,
+          color: mine ? null : p.bubbleTheirs,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(20),
+            topRight: const Radius.circular(20),
+            bottomLeft: Radius.circular(mine ? 20 : 6),
+            bottomRight: Radius.circular(mine ? 6 : 20),
+          ),
+          border: mine
+              ? null
+              : Border.all(color: p.cardBorder, width: 0.8),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.20),
+              blurRadius: 24,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              AppGlyph(
+                icon,
+                size: 20,
+                color: mine ? Colors.white : p.accent,
+              ),
+              const SizedBox(width: 8),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  height: 1.35,
+                  color: mine ? Colors.white : p.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-  final String emoji;
-  final bool selected;
-  final double size;
-  final VoidCallback onTap;
+  Widget _actionCard(GlassPalette p, bool compact, double rowH) {
+    final groups = <_MenuSection, List<_MenuAction<_MessageActionId>>>{};
+    for (final a in widget.actions) {
+      groups.putIfAbsent(a.section, () => []).add(a);
+    }
+    final ordered = _MenuSection.values.where(groups.containsKey).toList();
+    return GlassContainer(
+      radius: 22,
+      blur: true,
+      tint: p.isDark
+          ? Colors.black.withValues(alpha: 0.34)
+          : Colors.white.withValues(alpha: 0.52),
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var gi = 0; gi < ordered.length; gi++) ...[
+            if (gi > 0)
+              Container(
+                height: 0.5,
+                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                color: p.separator,
+              ),
+            for (final action in groups[ordered[gi]]!)
+              _actionRow(p, action, rowH),
+          ],
+        ],
+      ),
+    );
+  }
 
-  @override
-  Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: '回应 $emoji',
+  Widget _actionRow(
+    GlassPalette p,
+    _MenuAction<_MessageActionId> action,
+    double rowH,
+  ) {
+    final danger = action.destructive;
+    return Material(
+      color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(size / 2),
-        onTap: onTap,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            color: selected ? p.accentTint : Colors.transparent,
-            shape: BoxShape.circle,
-            border: selected
-                ? Border.all(color: p.accent.withValues(alpha: 0.55))
-                : null,
+        key: ValueKey('message-action-${action.id.name}'),
+        borderRadius: BorderRadius.circular(14),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        splashFactory: NoSplash.splashFactory,
+        onTap: () => widget.onAction(action.id),
+        child: SizedBox(
+          height: rowH,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                AppIconTile(
+                  action.icon,
+                  size: AppIconSize.small,
+                  color: danger ? p.critical : _actionColor(action.id),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    action.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w500,
+                      color: danger ? p.critical : p.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-          alignment: Alignment.center,
-          child: Text(emoji, style: TextStyle(fontSize: size * 0.52)),
         ),
       ),
     );
   }
+
+  Color? _actionColor(_MessageActionId id) => switch (id) {
+    _MessageActionId.copy => const Color(0xFF3E8BFF),
+    _MessageActionId.open => const Color(0xFF0EBB9C),
+    _MessageActionId.reveal => const Color(0xFFF5A623),
+    _MessageActionId.openWith => const Color(0xFF7C6CF0),
+    _MessageActionId.forward => const Color(0xFF9B5DE5),
+    _MessageActionId.share => const Color(0xFF00B4D8),
+    _MessageActionId.select => const Color(0xFF5C7CFA),
+    _MessageActionId.reply => const Color(0xFF0EBB9C),
+    _MessageActionId.favorite => const Color(0xFFF5A623),
+    _MessageActionId.pin => const Color(0xFFFF2D78),
+    _MessageActionId.edit => const Color(0xFF2AABEE),
+    _MessageActionId.delete => null,
+  };
 }
 
-/// 同一动作流用于桌面和移动端；空间不足时普通图标自动换成第二排。
-class _MessageActionIcons extends StatelessWidget {
-  const _MessageActionIcons({
-    required this.actions,
-    required this.onSelected,
-    this.compact = false,
-  });
 
-  final List<_MenuAction<_MessageActionId>> actions;
-  final ValueChanged<_MessageActionId> onSelected;
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 2,
-            runSpacing: 2,
-            children: [
-              for (final action in actions.where((entry) => !entry.destructive))
-                _MenuIconTile(
-                  key: ValueKey('message-action-${action.id.name}'),
-                  action: action,
-                  compact: compact,
-                  onSelected: onSelected,
-                ),
-            ],
-          ),
-        ),
-        for (final action in actions.where((entry) => entry.destructive)) ...[
-          Container(
-            key: const ValueKey('message-danger-divider'),
-            width: 1,
-            height: compact ? 24 : 28,
-            margin: const EdgeInsets.symmetric(horizontal: 5),
-            color: p.critical.withValues(alpha: 0.34),
-          ),
-          _MenuIconTile(
-            key: ValueKey('message-action-${action.id.name}'),
-            action: action,
-            compact: compact,
-            onSelected: onSelected,
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-/// 纯图标按钮：文字仅用于 Tooltip 与无障碍语义，不作为可见标签渲染。
+/// 聊天顶栏菜单的纯图标按钮:文字仅用于 Tooltip 与无障碍语义。
 class _MenuIconTile<T> extends StatelessWidget {
   const _MenuIconTile({
     super.key,
@@ -2497,10 +3293,13 @@ class _MenuIconTile<T> extends StatelessWidget {
           child: SizedBox(
             width: size,
             height: size,
-            child: Icon(
-              action.icon,
-              size: compact ? 19 : 22,
-              color: action.destructive ? p.critical : p.textSecondary,
+            child: Center(
+              child: AppIconTile(
+                action.icon,
+                size: compact ? 30 : 34,
+                circle: true,
+                color: action.destructive ? p.critical : null,
+              ),
             ),
           ),
         ),
@@ -2565,7 +3364,7 @@ class _ChatMenuContent extends StatelessWidget {
     }
     return GlassContainer(
       key: const ValueKey('chat-menu'),
-      width: 142,
+      width: 30 + actions.length * 46.0,
       radius: 18,
       blur: true,
       padding: const EdgeInsets.all(7),
@@ -2690,7 +3489,7 @@ class _MessageBubble extends StatelessWidget {
         if (selecting)
           Padding(
             padding: const EdgeInsets.only(top: 14, right: 6),
-            child: Icon(
+            child: AppGlyph(
               selected ? Icons.check_circle : Icons.radio_button_unchecked,
               size: 20,
               color: selected ? p.accent : p.textMuted,
@@ -2704,7 +3503,7 @@ class _MessageBubble extends StatelessWidget {
               backgroundColor: p.accentTint,
               backgroundImage: avatarImage,
               child: avatarImage == null
-                  ? Icon(avatarIcon, size: 16, color: p.accent)
+                  ? AppGlyph(avatarIcon, size: 16, color: p.accent)
                   : null,
             ),
           ),
@@ -2768,7 +3567,7 @@ class _MessageBubble extends StatelessWidget {
               backgroundColor: p.accentTint,
               backgroundImage: avatarImage,
               child: avatarImage == null
-                  ? Icon(avatarIcon, size: 16, color: p.accent)
+                  ? AppGlyph(avatarIcon, size: 16, color: p.accent)
                   : null,
             ),
           ),
@@ -2821,25 +3620,25 @@ class _MessageBubble extends StatelessWidget {
   Widget _statusIcon(BuildContext context) {
     if (!mine) return const SizedBox.shrink();
     final p = GlassPalette.of(context);
-    final on = p.isDark ? Colors.white : const Color(0xFF5DBB63);
+    final on = p.isDark ? Colors.white : p.accent;
     if (message.sendState == Message.sendFailed) {
       return GestureDetector(
         onTap: onResend,
-        child: Icon(Icons.error_outline, size: 14, color: p.critical),
+        child: AppGlyph(Icons.error_outline, size: 14, color: p.critical),
       );
     }
     if (message.sendState == Message.sendSending) {
-      return Icon(Icons.schedule, size: 12, color: on.withValues(alpha: 0.6));
+      return AppGlyph(Icons.schedule, size: 12, color: on.withValues(alpha: 0.6));
     }
     if (message.sendState == Message.sendQueued) {
       // 离线存储转发:待投递(时钟描边),不是失败。
-      return Icon(
+      return AppGlyph(
         Icons.watch_later_outlined,
         size: 12,
         color: on.withValues(alpha: 0.6),
       );
     }
-    return Icon(
+    return AppGlyph(
       message.read ? Icons.done_all : Icons.done,
       size: 13,
       color: message.read ? on : on.withValues(alpha: 0.6),
@@ -2870,7 +3669,8 @@ class _MessageBubble extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
         // Telegram 气泡:自己浅绿(深色蓝灰)/对方白,小尾角,无辉光。
-        color: mine ? p.bubbleMine : p.bubbleTheirs,
+        gradient: mine ? p.accentGradient : null,
+        color: mine ? null : p.bubbleTheirs,
         boxShadow: [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.06),
@@ -2879,30 +3679,63 @@ class _MessageBubble extends StatelessWidget {
           ),
         ],
         borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 18 : 6),
-          topRight: Radius.circular(mine ? 6 : 18),
-          bottomLeft: const Radius.circular(18),
-          bottomRight: const Radius.circular(18),
+          topLeft: Radius.circular(mine ? 20 : 8),
+          topRight: Radius.circular(mine ? 8 : 20),
+          bottomLeft: const Radius.circular(20),
+          bottomRight: const Radius.circular(20),
         ),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          SelectableText(
-            message.text,
-            style: GlassText.body(p).copyWith(color: mine ? on : p.textPrimary),
+          RichMessageText(
+            text: message.text,
+            entities: entitiesFromJson(
+              message.entities.isEmpty ? null : message.entities,
+            ),
+            baseStyle: GlassText.body(
+              p,
+            ).copyWith(color: mine ? on : p.textPrimary),
+            linkColor: mine && p.isDark ? Colors.white : p.accent,
+            onLinkTap: (url) async {
+              await Clipboard.setData(ClipboardData(text: url));
+              showToast('链接已复制:$url');
+            },
+            onMentionTap: (name) => showToast('@$name'),
+            onHashtagTap: (tag) => showToast('#$tag'),
           ),
+          _linkPreview(p),
           const SizedBox(height: 2),
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (message.edited)
+                Text(
+                  '已编辑 · ',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: mine
+                        ? (p.isDark ? Colors.white70 : p.accent)
+                        : p.textMuted,
+                  ),
+                ),
+              if (message.expireAfterSec > 0) ...[
+                AppGlyph(
+                  Icons.local_fire_department_outlined,
+                  size: 11,
+                  color: mine
+                      ? (p.isDark ? Colors.white70 : p.accent)
+                      : p.textMuted,
+                ),
+                const SizedBox(width: 2),
+              ],
               Text(
                 _timeText(message.createdAtMs),
                 style: TextStyle(
                   fontSize: 10,
                   color: mine
-                      ? (p.isDark ? Colors.white70 : const Color(0xFF5DBB63))
+                      ? (p.isDark ? Colors.white70 : p.accent)
                       : p.textMuted,
                 ),
               ),
@@ -2910,6 +3743,80 @@ class _MessageBubble extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// 链接预览卡:首个 URL 的域名卡(无网络抓取,避免泄露浏览行为;
+  /// 点按复制链接)。
+  Widget _linkPreview(GlassPalette p) {
+    final match = RegExp(
+      r'https?://[^\s]+|www\.[^\s]+',
+    ).firstMatch(message.text);
+    if (match == null) return const SizedBox.shrink();
+    final url = match.group(0)!;
+    final host = Uri.tryParse(
+      url.startsWith('http') ? url : 'https://$url',
+    )?.host;
+    if (host == null || host.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      onTap: () async {
+        await Clipboard.setData(ClipboardData(text: url));
+        showToast('链接已复制:$url');
+      },
+      child: Container(
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: (mine ? Colors.white : p.accent).withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(12),
+          border: Border(
+            left: BorderSide(
+              color: mine && p.isDark ? Colors.white : p.accent,
+              width: 3,
+            ),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppGlyph(
+              Icons.link_rounded,
+              size: 16,
+              color: mine && p.isDark ? Colors.white : p.accent,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    host,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: mine ? p.onBubbleMine : p.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: mine
+                          ? (p.isDark ? Colors.white70 : p.accent)
+                          : p.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2963,14 +3870,14 @@ class _MessageBubble extends StatelessWidget {
         color: Colors.black87,
         alignment: Alignment.center,
         child: image
-            ? const Icon(Icons.image_outlined, color: Colors.white54, size: 40)
+            ? const AppGlyph(Icons.image_outlined, color: Colors.white54, size: 40)
             : Container(
                 decoration: const BoxDecoration(
                   shape: BoxShape.circle,
                   color: Colors.black45,
                 ),
                 padding: const EdgeInsets.all(14),
-                child: const Icon(
+                child: const AppGlyph(
                   Icons.play_arrow_rounded,
                   color: Colors.white,
                   size: 40,
@@ -2983,15 +3890,16 @@ class _MessageBubble extends StatelessWidget {
       constraints: BoxConstraints(
         // 紧凑上限:大屏也不过分放大,避免盖住悬浮工具条。
         maxWidth: _bubbleMaxWidth(_column(context), 0.5, 380),
-        maxHeight: 280,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(18),
-            child: Stack(
+          SpoilerMedia(
+            spoiler: message.spoiler,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: Stack(
               alignment: Alignment.center,
               children: [
                 AspectRatio(aspectRatio: image ? 4 / 3 : 16 / 10, child: inner),
@@ -3023,8 +3931,29 @@ class _MessageBubble extends StatelessWidget {
                     ),
                   ),
               ],
+              ),
             ),
           ),
+          if (message.text.isNotEmpty)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                gradient: mine ? p.accentGradient : null,
+                color: mine ? null : p.bubbleTheirs,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: RichMessageText(
+                text: message.text,
+                entities: entitiesFromJson(
+                  message.entities.isEmpty ? null : message.entities,
+                ),
+                baseStyle: GlassText.body(
+                  p,
+                ).copyWith(color: mine ? p.onBubbleMine : p.textPrimary),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Text(
@@ -3042,107 +3971,74 @@ class _MessageBubble extends StatelessWidget {
     return Container(
       color: p.fieldFill,
       alignment: Alignment.center,
-      child: Icon(Icons.broken_image_outlined, size: 40, color: p.textMuted),
+      child: AppGlyph(Icons.broken_image_outlined, size: 40, color: p.textMuted),
     );
   }
 
-  /// 普通文件卡片。
+  /// 普通文件卡片(Telegram 级:类型图标/大小/进度/暂停续传)。
   Widget _fileCard(BuildContext context, GlassPalette p) {
     final transferring =
         progress != null && progress!.state == TransferProgress.stateRunning;
-    final on = p.onBubbleMine;
-    final fg = mine ? on : p.textPrimary;
-    final fgDim = mine
-        ? (p.isDark ? Colors.white70 : const Color(0xFF5DBB63))
-        : p.textMuted;
+    final state = transferring
+        ? FileTransferState.transferring
+        : switch (message.fileState) {
+            Message.fileStateDone => FileTransferState.done,
+            Message.fileStateFailed => FileTransferState.failed,
+            _ => FileTransferState.pending,
+          };
     return Container(
       constraints: BoxConstraints(
         maxWidth: _bubbleMaxWidth(_column(context), 0.72, 560),
-      ),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: mine ? p.bubbleMine : p.bubbleTheirs,
-        border: mine ? null : Border.all(color: p.cardBorder, width: 0.8),
-        borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.insert_drive_file_outlined,
-                size: 32,
-                color: mine
-                    ? (p.isDark ? Colors.white : const Color(0xFF5DBB63))
-                    : p.accent,
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      message.fileName ?? '文件',
-                      overflow: TextOverflow.ellipsis,
-                      style: GlassText.body(
-                        p,
-                      ).copyWith(fontWeight: FontWeight.w500, color: fg),
-                    ),
-                    Text(
-                      _fileSizeText(message.fileSize),
-                      style: TextStyle(fontSize: 11, color: fgDim),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          FileCardBubble(
+            fileName: message.fileName ?? '文件',
+            fileSize: message.fileSize ?? 0,
+            state: state,
+            progress: (progress?.totalBytes ?? 0) > 0
+                ? progress!.doneBytes / progress!.totalBytes
+                : 0,
+            speedLabel: progress?.via == 'envelope' ? '中继传输' : null,
+            mine: mine,
+            onTap: onTap,
+            onRetry: onResend,
           ),
-          if (transferring) ...[
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (progress?.via == 'envelope') ...[
-                    Icon(Icons.cloud_sync_outlined, size: 11, color: fgDim),
-                    const SizedBox(width: 2),
-                    Text('中继传输', style: TextStyle(fontSize: 10, color: fgDim)),
-                    const SizedBox(width: 6),
-                  ],
-                  if (progress!.totalBytes > 0)
-                    Text(
-                      '${(progress!.doneBytes / 1024 / 1024).toStringAsFixed(1)}'
-                      '/${(progress!.totalBytes / 1024 / 1024).toStringAsFixed(1)}MB',
-                      style: TextStyle(fontSize: 10, color: fgDim),
-                    ),
-                ],
+          if (message.text.isNotEmpty)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                gradient: mine ? p.accentGradient : null,
+                color: mine ? null : p.bubbleTheirs,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: RichMessageText(
+                text: message.text,
+                entities: entitiesFromJson(
+                  message.entities.isEmpty ? null : message.entities,
+                ),
+                baseStyle: GlassText.body(
+                  p,
+                ).copyWith(color: mine ? p.onBubbleMine : p.textPrimary),
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: LinearProgressIndicator(
-                value: progress!.totalBytes > 0
-                    ? progress!.doneBytes / progress!.totalBytes
-                    : null,
-              ),
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _fileStateText(),
+                  style: TextStyle(fontSize: 10, color: p.textMuted),
+                ),
+                if (mine) ...[const SizedBox(width: 3), _statusIcon(context)],
+              ],
             ),
-          ] else
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _fileStateText(),
-                    style: TextStyle(fontSize: 10, color: fgDim),
-                  ),
-                  if (mine) ...[const SizedBox(width: 3), _statusIcon(context)],
-                ],
-              ),
-            ),
+          ),
         ],
       ),
     );
@@ -3212,6 +4108,7 @@ class _VoiceBubble extends StatefulWidget {
 class _VoiceBubbleState extends State<_VoiceBubble> {
   Player? _player;
   bool _playing = false;
+  double _rate = 1.0;
   double _progress = 0;
   StreamSubscription? _posSub;
   StreamSubscription? _stateSub;
@@ -3267,6 +4164,7 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
       await cur._player?.pause();
     }
     _player ??= _createPlayer();
+    await _player!.setRate(_rate);
     if (_player!.state.playlist.medias.isEmpty ||
         _player!.state.playlist.medias.first.uri != path) {
       await _player!.open(Media(path));
@@ -3332,7 +4230,8 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
-        color: widget.mine ? p.bubbleMine : p.bubbleTheirs,
+        gradient: widget.mine ? p.accentGradient : null,
+        color: widget.mine ? null : p.bubbleTheirs,
         border: widget.mine
             ? null
             : Border.all(color: p.cardBorder, width: 0.8),
@@ -3349,7 +4248,7 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
                 shape: BoxShape.circle,
                 color: widget.mine ? on.withValues(alpha: 0.2) : p.accentTint,
               ),
-              child: Icon(
+              child: AppGlyph(
                 _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                 color: widget.mine ? on : p.accent,
                 size: 22,
@@ -3405,17 +4304,41 @@ class _VoiceBubbleState extends State<_VoiceBubble> {
           ),
           const SizedBox(width: 8),
           Text(dur, style: TextStyle(fontSize: 12, color: fgDim)),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () async {
+              setState(() {
+                _rate = _rate >= 2.0 ? 1.0 : _rate + 0.5;
+              });
+              await _player?.setRate(_rate);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: fgDim.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '${_rate}x',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: fgDim,
+                ),
+              ),
+            ),
+          ),
           if (widget.mine) ...[
             const SizedBox(width: 4),
             widget.message.read
-                ? Icon(
+                ? AppGlyph(
                     Icons.done_all,
                     size: 13,
                     color: p.isDark
                         ? Colors.lightBlueAccent
                         : const Color(0xFF0B6BCB),
                   )
-                : Icon(Icons.done, size: 13, color: fgDim),
+                : AppGlyph(Icons.done, size: 13, color: fgDim),
           ],
           if (widget.transferring)
             const SizedBox(

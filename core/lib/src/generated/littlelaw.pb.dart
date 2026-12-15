@@ -2983,6 +2983,11 @@ class ChatMessage extends $pb.GeneratedMessage {
     $core.String? groupId,
     $core.int? durationMs,
     $core.bool? read,
+    $core.String? entities,
+    $core.int? expireAfterSec,
+    $core.String? albumId,
+    $core.bool? spoiler,
+    $core.bool? edited,
   }) {
     final result = ChatMessage._();
     if (msgId != null) result.msgId = msgId;
@@ -3000,6 +3005,11 @@ class ChatMessage extends $pb.GeneratedMessage {
     if (groupId != null) result.groupId = groupId;
     if (durationMs != null) result.durationMs = durationMs;
     if (read != null) result.read = read;
+    if (entities != null) result.entities = entities;
+    if (expireAfterSec != null) result.expireAfterSec = expireAfterSec;
+    if (albumId != null) result.albumId = albumId;
+    if (spoiler != null) result.spoiler = spoiler;
+    if (edited != null) result.edited = edited;
     return result;
   }
 
@@ -3031,6 +3041,11 @@ class ChatMessage extends $pb.GeneratedMessage {
     ..aOS(13, _omitFieldNames ? '' : 'groupId')
     ..aI(14, _omitFieldNames ? '' : 'durationMs')
     ..aOB(15, _omitFieldNames ? '' : 'read')
+    ..aOS(16, _omitFieldNames ? '' : 'entities')
+    ..aI(17, _omitFieldNames ? '' : 'expireAfterSec')
+    ..aOS(18, _omitFieldNames ? '' : 'albumId')
+    ..aOB(19, _omitFieldNames ? '' : 'spoiler')
+    ..aOB(20, _omitFieldNames ? '' : 'edited')
     ..hasRequiredFields = false;
 
   @$core.Deprecated('See https://github.com/google/protobuf.dart/issues/998.')
@@ -3190,6 +3205,51 @@ class ChatMessage extends $pb.GeneratedMessage {
   $core.bool hasRead() => $_has(14);
   @$pb.TagNumber(15)
   void clearRead() => $_clearField(15);
+
+  @$pb.TagNumber(16)
+  $core.String get entities => $_getSZ(15);
+  @$pb.TagNumber(16)
+  set entities($core.String value) => $_setString(15, value);
+  @$pb.TagNumber(16)
+  $core.bool hasEntities() => $_has(15);
+  @$pb.TagNumber(16)
+  void clearEntities() => $_clearField(16);
+
+  @$pb.TagNumber(17)
+  $core.int get expireAfterSec => $_getIZ(16);
+  @$pb.TagNumber(17)
+  set expireAfterSec($core.int value) => $_setSignedInt32(16, value);
+  @$pb.TagNumber(17)
+  $core.bool hasExpireAfterSec() => $_has(16);
+  @$pb.TagNumber(17)
+  void clearExpireAfterSec() => $_clearField(17);
+
+  @$pb.TagNumber(18)
+  $core.String get albumId => $_getSZ(17);
+  @$pb.TagNumber(18)
+  set albumId($core.String value) => $_setString(17, value);
+  @$pb.TagNumber(18)
+  $core.bool hasAlbumId() => $_has(17);
+  @$pb.TagNumber(18)
+  void clearAlbumId() => $_clearField(18);
+
+  @$pb.TagNumber(19)
+  $core.bool get spoiler => $_getBF(18);
+  @$pb.TagNumber(19)
+  set spoiler($core.bool value) => $_setBool(18, value);
+  @$pb.TagNumber(19)
+  $core.bool hasSpoiler() => $_has(18);
+  @$pb.TagNumber(19)
+  void clearSpoiler() => $_clearField(19);
+
+  @$pb.TagNumber(20)
+  $core.bool get edited => $_getBF(19);
+  @$pb.TagNumber(20)
+  set edited($core.bool value) => $_setBool(19, value);
+  @$pb.TagNumber(20)
+  $core.bool hasEdited() => $_has(19);
+  @$pb.TagNumber(20)
+  void clearEdited() => $_clearField(20);
 }
 
 /// 删除操作(墓碑)。Telegram 模式:一端删除,另一端同步硬删除。

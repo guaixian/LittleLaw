@@ -8,6 +8,7 @@ import 'hotspot.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 热点直传页:无共同路由器(户外/会议室)时,一台设备开热点,
 /// 另一台加入,加入后即处于同一局域网,现有引擎自动接管
@@ -108,7 +109,7 @@ class _HotspotPageState extends State<HotspotPage> {
                     color: p.accentTint,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(Icons.wifi_tethering_rounded,
+                  child: AppGlyph(Icons.wifi_tethering_rounded,
                       color: p.accent, size: 21),
                 ),
                 const SizedBox(width: GlassSpace.md),

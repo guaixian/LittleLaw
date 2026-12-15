@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 首次使用引导:4 页滑切,看完即不再出现(设置页可重看)。
 class IntroPage extends StatefulWidget {
@@ -119,7 +120,7 @@ class _IntroPageState extends State<IntroPage> {
                                       ),
                                     ],
                                   ),
-                                  child: Icon(icon,
+                                  child: AppGlyph(icon,
                                       color: p.onAccent, size: 44),
                                 ),
                                 const SizedBox(height: 28),

@@ -7,6 +7,8 @@ import 'avatar.dart';
 import 'chat_page.dart';
 import 'globals.dart';
 import 'group_create_page.dart';
+import 'feature_pages.dart';
+import 'feature_store.dart';
 import 'i18n.dart';
 import 'pins.dart';
 import 'profile_setup.dart';
@@ -14,6 +16,8 @@ import 'quick_pair_page.dart';
 import 'search_page.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
+import 'widgets/home_header.dart';
 
 /// 聊天列表(Telegram iOS 式):顶栏头像/标题/搜索/新建 +
 /// 文件夹标签过滤 + 全幅会话行。个人资料在设置页与顶栏头像入口。
@@ -106,217 +110,196 @@ class _MessagesPageState extends State<MessagesPage> {
       summaries.where(isGroup).fold<int>(0, (a, s) => a + s.unread),
       summaries.where((s) => s.unread > 0).length,
     ];
+    final customFolders = FeatureStore.folders.value;
     final visible = summaries
-        .where(
-          (s) => switch (_folder) {
+        .where((s) {
+          if (_folder >= 4) {
+            final idx = _folder - 4;
+            if (idx >= customFolders.length) return true;
+            return customFolders[idx].convKeys.contains(_pinKeyOf(s));
+          }
+          return switch (_folder) {
             1 => !isGroup(s),
             2 => isGroup(s),
             3 => s.unread > 0,
             _ => true,
-          },
-        )
+          };
+        })
         .toList();
 
     return PageScaffold(
-      child: Column(
-        children: [
-          SizedBox(height: GlassShellScope.of(context).topInset),
-          _header(context, p),
-          _folderBar(p, counts),
-          Expanded(
-            child: Container(
-              color: p.isDark ? p.canvas : Colors.white,
-              child: visible.isEmpty
-                  ? EmptyState(
-                      icon: Icons.chat_bubble_outline_rounded,
-                      title: L10n.t('messages.emptyTitle'),
-                      message: L10n.t('messages.emptyBody'),
-                      action: widget.onOpenContacts == null
-                          ? null
-                          : GlassButton(
-                              label: L10n.t('messages.openContacts'),
-                              icon: Icons.people_outline_rounded,
-                              kind: GlassButtonKind.secondary,
-                              onPressed: widget.onOpenContacts,
-                            ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.only(bottom: 110),
-                      itemCount: visible.length,
-                      itemBuilder: (context, i) => _ConversationTile(
-                        summary: visible[i],
-                        engine: engine,
-                        pinKey: _pinKeyOf(visible[i]),
-                      ),
-                    ),
+      child: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: SizedBox(height: GlassShellScope.of(context).topInset),
+          ),
+          // 个人渐变卡:随滚动收缩(头像昵称签名+徽章 → 紧凑行)。
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: _HomeCardDelegate(
+              engine: engine,
+              onTap: widget.onOpenProfile,
+              onScan: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => QuickPairPage(engine: engine),
+                ),
+              ),
+              onSearch: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => SearchPage(engine: engine),
+                ),
+              ),
             ),
           ),
+          SliverToBoxAdapter(child: HomeQuickGrid(actions: _quickActions(p))),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 8),
+              child: Text(
+                '最近会话',
+                style: GlassText.label(
+                  p,
+                ).copyWith(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          SliverPersistentHeader(
+            pinned: true,
+            delegate: _FolderBarDelegate(child: _folderBar(p, counts)),
+          ),
+          if (visible.isEmpty)
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 36),
+                child: EmptyState(
+                icon: Icons.chat_bubble_outline_rounded,
+                title: L10n.t('messages.emptyTitle'),
+                message: L10n.t('messages.emptyBody'),
+                action: widget.onOpenContacts == null
+                    ? null
+                    : GlassButton(
+                        label: L10n.t('messages.openContacts'),
+                        icon: Icons.people_outline_rounded,
+                        kind: GlassButtonKind.secondary,
+                        onPressed: widget.onOpenContacts,
+                      ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.only(bottom: 110),
+              sliver: SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, i) => _ConversationTile(
+                  summary: visible[i],
+                  engine: engine,
+                  pinKey: _pinKeyOf(visible[i]),
+                ),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  /// Telegram iOS 顶栏:左头像(进个人页) · 中「聊天」 · 右搜索 + 蓝色新建。
-  Widget _header(BuildContext context, GlassPalette p) {
-    final avatar = Avatars.imageOf(widget.engine);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-      child: Row(
-        children: [
-          GestureDetector(
-            onTap: widget.onOpenProfile,
-            child: CircleAvatar(
-              radius: 19,
-              backgroundColor: p.accent,
-              backgroundImage: avatar,
-              child: avatar == null
-                  ? Text(
-                      widget
-                              .engine
-                              .identity
-                              .deviceName
-                              .characters
-                              .firstOrNull ??
-                          'L',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    )
-                  : null,
-            ),
-          ),
-          Expanded(
-            child: Text(
-              L10n.t('nav.chats'),
-              textAlign: TextAlign.center,
-              style: GlassText.headline(p).copyWith(fontSize: 17),
-            ),
-          ),
-          _circleBtn(
-            p,
-            Icons.search_rounded,
-            () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => SearchPage(engine: widget.engine),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          GestureDetector(
-            onTap: () => _composeMenu(context),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: p.accent,
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.edit_outlined,
-                color: Colors.white,
-                size: 19,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _circleBtn(GlassPalette p, IconData icon, VoidCallback onTap) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        width: 40,
-        height: 40,
-        decoration: BoxDecoration(
-          color: p.isDark ? p.cardTop : Colors.white,
-          shape: BoxShape.circle,
-          border: Border.all(color: p.cardBorder, width: 0.8),
-        ),
-        child: Icon(icon, size: 20, color: p.textPrimary),
-      ),
-    );
-  }
-
-  void _composeMenu(BuildContext context) {
+  List<HomeQuickAction> _quickActions(GlassPalette p) {
     final engine = widget.engine;
-    showGlassPopover<void>(
-      context: context,
-      anchor: glassAnchorOf(context) ?? Offset.zero,
-      builder: (_) => GlassPopoverMenu(
-        width: 220,
-        actions: [
-          GlassMenuAction(
-            label: '新建群聊',
-            icon: Icons.group_add_outlined,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => GroupCreatePage(engine: engine),
-              ),
-            ),
-          ),
-          GlassMenuAction(
-            label: '扫码配对',
-            icon: Icons.qr_code_scanner_rounded,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => QuickPairPage(engine: engine)),
-            ),
-          ),
-          if (widget.onOpenDiscovery != null)
-            GlassMenuAction(
-              label: '发现设备',
-              icon: Icons.explore_outlined,
-              onTap: widget.onOpenDiscovery!,
-            ),
-          if (widget.onOpenContacts != null)
-            GlassMenuAction(
-              label: '联系人',
-              icon: Icons.people_outline_rounded,
-              onTap: widget.onOpenContacts!,
-            ),
-        ],
+    void push(Widget page) => Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => page));
+    return [
+      HomeQuickAction(
+        icon: Icons.group_add_outlined,
+        label: '新建群聊',
+        color: const Color(0xFF9B5DE5),
+        onTap: () => push(GroupCreatePage(engine: engine)),
       ),
-    );
+      HomeQuickAction(
+        icon: Icons.folder_outlined,
+        label: '文件中心',
+        color: const Color(0xFFF5A623),
+        onTap: () => push(FileCenterPage(engine: engine)),
+      ),
+      HomeQuickAction(
+        icon: Icons.bookmark_border,
+        label: '收藏',
+        color: const Color(0xFFFF9500),
+        onTap: () => push(FavoritesPage(engine: engine)),
+      ),
+      HomeQuickAction(
+        icon: Icons.content_paste_rounded,
+        label: '剪贴板',
+        color: const Color(0xFF5AC8FA),
+        onTap: () => push(const ClipboardHistoryPage()),
+      ),
+      HomeQuickAction(
+        icon: Icons.devices_other,
+        label: '设备中心',
+        color: const Color(0xFF0EBB9C),
+        onTap: () => push(DeviceCenterPage(engine: engine)),
+      ),
+    ];
   }
 
-  /// 文件夹标签条(全部/私聊/群聊/未读 + 计数),真过滤。
+  /// 文件夹标签条(全部/私聊/群聊/未读 + 自定义文件夹),真过滤。
   Widget _folderBar(GlassPalette p, List<int> counts) {
-    const labels = ['全部', '私聊', '群聊', '未读'];
+    final labels = [
+      '全部',
+      '私聊',
+      '群聊',
+      '未读',
+      for (final f in FeatureStore.folders.value) f.name,
+    ];
+    final icons = [
+      Icons.inbox_outlined,
+      Icons.person_outline_rounded,
+      Icons.groups_outlined,
+      Icons.mark_chat_unread_outlined,
+      for (final _ in FeatureStore.folders.value) Icons.folder_outlined,
+    ];
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: p.isDark ? p.cardTop : Colors.white,
+        color: p.isDark ? p.cardTop : Colors.white.withValues(alpha: 0.72),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: p.cardBorder, width: 0.8),
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < labels.length; i++)
-            Expanded(
-              child: GestureDetector(
-                onTap: () => setState(() => _folder = i),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(vertical: 7),
-                  decoration: BoxDecoration(
-                    color: _folder == i
-                        ? (p.isDark
-                              ? Colors.white.withValues(alpha: 0.14)
-                              : Colors.black.withValues(alpha: 0.07))
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(13),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Flexible(
-                        child: Text(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < labels.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: GestureDetector(
+                  onTap: () => setState(() => _folder = i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 7,
+                      horizontal: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _folder == i
+                          ? (p.isDark
+                                ? Colors.white.withValues(alpha: 0.14)
+                                : Colors.black.withValues(alpha: 0.07))
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AppGlyph(
+                          icons[i],
+                          size: 15,
+                          color: _folder == i ? p.accent : p.textMuted,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
                           labels[i],
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: _folder == i
@@ -325,36 +308,36 @@ class _MessagesPageState extends State<MessagesPage> {
                             color: p.textPrimary,
                           ),
                         ),
-                      ),
-                      if (counts[i] > 0) ...[
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _folder == i
-                                ? p.accent
-                                : p.textMuted.withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${counts[i]}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
+                        if (i < counts.length && counts[i] > 0) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _folder == i
+                                  ? p.accent
+                                  : p.textMuted.withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              '${counts[i]}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -491,7 +474,7 @@ class _ConversationTile extends StatelessWidget {
                               ),
                               if (pinned) ...[
                                 const SizedBox(width: 4),
-                                Icon(
+                                AppGlyph(
                                   Icons.push_pin_rounded,
                                   size: 13,
                                   color: p.textMuted,
@@ -563,4 +546,74 @@ class _ConversationTile extends StatelessWidget {
         ? '${two(time.hour)}:${two(time.minute)}'
         : '${time.month}/${time.day}';
   }
+}
+
+
+/// 个人卡收缩头:展开 168 → 收缩 92,徽章/签名随收缩淡出。
+class _HomeCardDelegate extends SliverPersistentHeaderDelegate {
+  const _HomeCardDelegate({
+    required this.engine,
+    this.onTap,
+    this.onScan,
+    this.onSearch,
+  });
+
+  final LittleLawEngine engine;
+  final VoidCallback? onTap;
+  final VoidCallback? onScan;
+  final VoidCallback? onSearch;
+
+  @override
+  double get maxExtent => 176;
+
+  @override
+  double get minExtent => 96;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    final shrink = (shrinkOffset / (maxExtent - minExtent)).clamp(0.0, 1.0);
+    final extent = (maxExtent - shrinkOffset).clamp(minExtent, maxExtent);
+    return SizedBox(
+      height: extent,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: HomeProfileCard(
+      engine: engine,
+      shrink: shrink,
+          onTap: onTap,
+          onScan: onScan,
+          onSearch: onSearch,
+        ),
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(_HomeCardDelegate old) => engine != old.engine;
+}
+
+class _FolderBarDelegate extends SliverPersistentHeaderDelegate {
+  const _FolderBarDelegate({required this.child});
+
+  final Widget child;
+
+  @override
+  double get maxExtent => 52;
+
+  @override
+  double get minExtent => 52;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) => SizedBox(height: maxExtent, child: Align(child: child));
+
+  @override
+  bool shouldRebuild(_FolderBarDelegate old) => child != old.child;
 }

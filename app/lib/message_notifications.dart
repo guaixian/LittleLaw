@@ -6,6 +6,7 @@ import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'feature_store.dart';
 import 'globals.dart';
 
 /// 新消息声音与总未读数。未读数以 SQLite 为准，不在内存另建账本。
@@ -33,7 +34,8 @@ class MessageNotificationCenter {
         final viewing = visible && activeChatKey == event.peerId;
         if (!viewing &&
             event.message.kind != Message.kindSystem &&
-            !engine.isFromMe(event.message.senderId)) {
+            !engine.isFromMe(event.message.senderId) &&
+            FeatureStore.shouldNotify(event.peerId)) {
           _playMessageSound();
         }
       }

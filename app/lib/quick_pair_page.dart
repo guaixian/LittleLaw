@@ -11,6 +11,7 @@ import 'smart_qr.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 局域网快速配对页:碰一碰(NFC)或扫一扫(二维码),免 PIN。
 ///
@@ -222,7 +223,7 @@ class _QuickPairPageState extends State<QuickPairPage> {
                     color: p.accentTint,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(Icons.shield_outlined, color: p.accent, size: 21),
+                  child: AppGlyph(Icons.shield_outlined, color: p.accent, size: 21),
                 ),
                 const SizedBox(width: GlassSpace.md),
                 Expanded(

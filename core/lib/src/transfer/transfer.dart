@@ -228,6 +228,11 @@ class TransferManager extends pbg.TransferServiceBase {
     String filePath, {
     int? kind,
     int durationMs = 0,
+    String caption = '',
+    String entities = '',
+    String albumId = '',
+    bool spoiler = false,
+    int expireAfterSec = 0,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -252,6 +257,11 @@ class TransferManager extends pbg.TransferServiceBase {
       fileSha256: hash,
       durationMs: durationMs,
       groupId: groupId,
+      text: caption,
+      entities: entities,
+      albumId: albumId,
+      spoiler: spoiler,
+      expireAfterSec: expireAfterSec,
     );
     final msg = await sync.commitGroupFileMessage(groupId, chatMsg);
     // 本端直接标记完成(源文件在本机)。
@@ -278,6 +288,11 @@ class TransferManager extends pbg.TransferServiceBase {
     String filePath, {
     int? kind,
     int durationMs = 0,
+    String caption = '',
+    String entities = '',
+    String albumId = '',
+    bool spoiler = false,
+    int expireAfterSec = 0,
   }) async {
     final file = File(filePath);
     if (!await file.exists()) {
@@ -301,6 +316,11 @@ class TransferManager extends pbg.TransferServiceBase {
       fileSize: Int64(size),
       fileSha256: hash,
       durationMs: durationMs,
+      text: caption,
+      entities: entities,
+      albumId: albumId,
+      spoiler: spoiler,
+      expireAfterSec: expireAfterSec,
     );
     final msg = await sync.commitFileMessage(peerId, chatMsg);
     // 本端消息直接标记完成(源文件在本机)。

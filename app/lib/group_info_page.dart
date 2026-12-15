@@ -4,10 +4,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
 import 'avatar.dart';
+import 'feature_pages.dart';
+import 'feature_store.dart';
 import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 群资料页:成员列表、拉人、踢人、改群名、退群、解散。
 class GroupInfoPage extends StatefulWidget {
@@ -186,7 +189,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
                           : null,
                     ),
                     child: avatar == null
-                        ? Icon(Icons.groups_outlined, size: 26, color: p.accent)
+                        ? AppGlyph(Icons.groups_outlined, size: 26, color: p.accent)
                         : null,
                   ),
                 ),
@@ -210,6 +213,33 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
                 ),
               ],
             ),
+          ),
+          const SectionHeader('群功能'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.campaign_outlined,
+                iconColor: const Color(0xFFF5A623),
+                title: '群公告',
+                subtitle:
+                    FeatureStore.groupAnnouncements.value[widget.groupId] ??
+                    '未设置,点按编辑(本地生效)',
+                chevron: true,
+                onTap: _editAnnouncement,
+              ),
+              GlassRow(
+                icon: Icons.folder_outlined,
+                iconColor: const Color(0xFF2AABEE),
+                title: '群文件',
+                subtitle: '本群图片/视频/文件汇总',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => FileCenterPage(engine: engine),
+                  ),
+                ),
+              ),
+            ],
           ),
           SectionHeader(L10n.t('group.members'), trailing: GlassChip(
             label: '添加',
@@ -259,6 +289,40 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
     );
   }
 
+  Future<void> _editAnnouncement() async {
+    final ctl = TextEditingController(
+      text: FeatureStore.groupAnnouncements.value[widget.groupId] ?? '',
+    );
+    await showGlassDialog<void>(
+      context: context,
+      builder: (dialogContext) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '群公告',
+            style: GlassText.headline(GlassPalette.of(context)),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: ctl,
+            maxLines: 3,
+            decoration: const InputDecoration(hintText: '输入群公告'),
+          ),
+          const SizedBox(height: 12),
+          GlassButton(
+            label: '保存',
+            onPressed: () async {
+              await FeatureStore.setAnnouncement(widget.groupId, ctl.text);
+              if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+              if (mounted) setState(() {});
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _memberTile(Group group, String memberId, GlassPalette p) {
     final isMe = memberId == engine.identity.deviceId;
     final peer = isMe ? null : engine.peerById(memberId);
@@ -283,7 +347,7 @@ class _GroupInfoPageState extends State<GroupInfoPage> {
             backgroundColor: p.accentTint,
             backgroundImage: img,
             child: img == null
-                ? Icon(
+                ? AppGlyph(
                     isMe
                         ? Icons.person
                         : (peer?.platform == 'android' ||

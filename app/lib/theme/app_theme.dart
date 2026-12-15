@@ -28,9 +28,44 @@ class Skin {
   );
 }
 
-/// 内置皮肤:双色只出现在气泡/个人卡/主按钮与辉光,底色是极光冷调。
+/// 内置皮肤(原版青春活力向,默认薄荷汽水;Telegram/极光保留可选)。
 class Skins {
-  /// 默认皮肤:Telegram 蓝。旧皮肤保留可选;已存选择不受影响。
+  static const melon = Skin(
+    id: 'melon',
+    name: '薄荷汽水',
+    primary: Color(0xFF0EBB9C),
+    accent: Color(0xFF5EE7C8),
+  );
+  static const soda = Skin(
+    id: 'soda',
+    name: '橘子汽水',
+    primary: Color(0xFFFF7A3D),
+    accent: Color(0xFFFFB74D),
+  );
+  static const blueberry = Skin(
+    id: 'blueberry',
+    name: '蓝莓气泡',
+    primary: Color(0xFF4F7CFF),
+    accent: Color(0xFF7FB5FF),
+  );
+  static const grape = Skin(
+    id: 'grape',
+    name: '葡萄碎冰',
+    primary: Color(0xFF8B5CF6),
+    accent: Color(0xFFC084FC),
+  );
+  static const peach = Skin(
+    id: 'peach',
+    name: '白桃乌龙',
+    primary: Color(0xFFF0609E),
+    accent: Color(0xFFFCA5C8),
+  );
+  static const forest = Skin(
+    id: 'forest',
+    name: '青提茉莉',
+    primary: Color(0xFF4CAF50),
+    accent: Color(0xFFA5D6A7),
+  );
   static const telegram = Skin(
     id: 'telegram',
     name: 'Telegram',
@@ -43,56 +78,20 @@ class Skins {
     primary: Color(0xFF4F7CFF),
     accent: Color(0xFF9B5CFF),
   );
-  static const melon = Skin(
-    id: 'melon',
-    name: '薄荷汽水',
-    primary: Color(0xFF0BB5A0),
-    accent: Color(0xFF0EA5D6),
-  );
-  static const soda = Skin(
-    id: 'soda',
-    name: '蜜桃汽水',
-    primary: Color(0xFFFF7A59),
-    accent: Color(0xFFF43F6E),
-  );
-  static const blueberry = Skin(
-    id: 'blueberry',
-    name: '晴空蓝',
-    primary: Color(0xFF2E9BFF),
-    accent: Color(0xFF6366F1),
-  );
-  static const grape = Skin(
-    id: 'grape',
-    name: '葡萄汽水',
-    primary: Color(0xFF8B5CF6),
-    accent: Color(0xFFD946A6),
-  );
-  static const peach = Skin(
-    id: 'peach',
-    name: '樱花粉',
-    primary: Color(0xFFF0609A),
-    accent: Color(0xFFFB923C),
-  );
-  static const forest = Skin(
-    id: 'forest',
-    name: '青柠森林',
-    primary: Color(0xFF10B981),
-    accent: Color(0xFF65A30D),
-  );
 
   static const all = [
-    telegram,
-    aurora,
     melon,
     soda,
     blueberry,
     grape,
     peach,
     forest,
+    telegram,
+    aurora,
   ];
 
   static Skin byId(String? id) =>
-      all.firstWhere((s) => s.id == id, orElse: () => telegram);
+      all.firstWhere((s) => s.id == id, orElse: () => melon);
 }
 
 /// 主题控制器:皮肤 + 明暗模式,持久化到本地。
@@ -100,7 +99,7 @@ class ThemeController extends ChangeNotifier {
   static const _keySkin = 'theme_skin';
   static const _keyMode = 'theme_mode';
 
-  Skin _skin = Skins.telegram;
+  Skin _skin = Skins.melon;
   ThemeMode _mode = ThemeMode.system;
 
   Skin get skin => _skin;

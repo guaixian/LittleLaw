@@ -7,6 +7,7 @@ import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 新建群聊:群名 + 从已配对设备多选成员。
 class GroupCreatePage extends StatefulWidget {
@@ -96,7 +97,7 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
                           leading: CircleAvatar(
                             radius: 18,
                             backgroundColor: p.accentTint,
-                            child: Icon(
+                            child: AppGlyph(
                               peer.platform == 'android' ||
                                       peer.platform == 'ios'
                                   ? Icons.smartphone
@@ -109,7 +110,7 @@ class _GroupCreatePageState extends State<GroupCreatePage> {
                           subtitle: peer.deviceModel.isNotEmpty
                               ? peer.deviceModel
                               : peer.platform,
-                          trailing: Icon(
+                          trailing: AppGlyph(
                             _selected.contains(peer.deviceId)
                                 ? Icons.check_circle_rounded
                                 : Icons.radio_button_unchecked_rounded,

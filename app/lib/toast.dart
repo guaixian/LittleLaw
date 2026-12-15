@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 全局 ScaffoldMessenger 句柄(挂在 MaterialApp 上)。
 final rootScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -59,7 +60,7 @@ void showToast(
               horizontal: GlassSpace.lg, vertical: GlassSpace.md),
           child: Row(
             children: [
-              Icon(icon, color: accent, size: 20),
+              AppGlyph(icon, color: accent, size: 20),
               const SizedBox(width: GlassSpace.sm),
               Expanded(
                 child: Text(

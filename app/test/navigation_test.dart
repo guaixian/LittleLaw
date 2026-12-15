@@ -14,10 +14,10 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('主导航为联系人、发现、聊天、设置，未读数只在聊天入口', () {
+  test('主导航为首页、发现、联系人、设置，未读数只在首页入口', () {
     final items = mainNavItems(7);
-    expect(items.map((item) => item.label), ['联系人', '发现', '聊天', '设置']);
-    expect(items[2].count, 7);
+    expect(items.map((item) => item.label), ['首页', '发现', '联系人', '设置']);
+    expect(items[0].count, 7);
     expect(items.where((item) => item.count != 0).length, 1);
     expect(items.any((item) => item.label == L10n.t('nav.connect')), isFalse);
   });
@@ -55,6 +55,9 @@ void main() {
           token: token,
         ),
       );
+      tester.view.physicalSize = const Size(780, 2400);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -66,8 +69,8 @@ void main() {
         ),
       );
       await tester.pump();
-      // 聊天列表顶栏标题为「聊天」,个人入口是左上头像。
-      expect(find.text(L10n.t('nav.chats')), findsOneWidget);
+      // 首页个人卡 + 最近会话。
+      expect(find.text('最近会话'), findsOneWidget);
       expect(find.text(L10n.t('messages.emptyTitle')), findsOneWidget);
       await tester.tap(find.text(L10n.t('messages.openContacts')));
       expect(openedContacts, 1);
@@ -202,9 +205,20 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      final title = find.text('Peer A').first;
-      expect(title, findsOneWidget);
-      final anchor = tester.getCenter(title);
+      // 首页头(个人卡+宫格)在左栏上方,先滚动露出会话行。
+      await tester.drag(
+        find.byType(CustomScrollView).first,
+        const Offset(0, -520),
+      );
+      await tester.pumpAndSettle();
+      // 左栏会话行标题(排除设备条与右栏顶栏的同名文字)。
+      final centers = tester
+          .widgetList(find.text('Peer A'))
+          .map((w) => tester.getCenter(find.byWidget(w)))
+          .where((c) => c.dx < 400)
+          .toList()
+        ..sort((a, b) => a.dy.compareTo(b.dy));
+      final anchor = centers.last;
       await tester.longPressAt(anchor);
       await tester.pumpAndSettle();
 
@@ -214,7 +228,9 @@ void main() {
       expect(find.byType(BottomSheet), findsNothing);
       final rect = tester.getRect(menu);
       expect(rect.left, greaterThanOrEqualTo(anchor.dx));
-      expect(rect.top, greaterThanOrEqualTo(anchor.dy));
+      // 锚定在触点附近(贴近底部时向上钳位,不出屏)。
+      expect(rect.top, lessThan(anchor.dy + 80));
+      expect(rect.bottom, greaterThan(anchor.dy - 80));
       expect(rect.right, lessThanOrEqualTo(1280 - 12));
       expect(rect.bottom, lessThanOrEqualTo(800 - 12));
       expect(find.text(L10n.t('chat.clearAll')), findsOneWidget);
@@ -253,9 +269,9 @@ void main() {
     activeEngine = engine;
     try {
       await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
-      // Telegram Desktop:无图标栏,汉堡菜单是唯一导航入口。
+      // 左侧导航栏常驻,汉堡菜单同为导航入口。
       expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.settings_outlined), findsNothing);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget); // 左侧导航栏
 
       await tester.tap(find.byIcon(Icons.menu_rounded));
       await tester.pump(const Duration(milliseconds: 500));

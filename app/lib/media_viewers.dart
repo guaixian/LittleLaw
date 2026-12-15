@@ -3,13 +3,27 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+
+import 'toast.dart';
+import 'widgets/app_icon.dart';
 
 /// 图片全屏预览:双击缩放 + 双指捏合缩放 + 拖动平移。
 class ImageViewerPage extends StatefulWidget {
-  const ImageViewerPage({super.key, required this.path, this.heroTag});
+  const ImageViewerPage({
+    super.key,
+    required this.path,
+    this.heroTag,
+    this.paths,
+    this.initialIndex = 0,
+  });
   final String path;
   final String? heroTag;
+
+  /// 相册滑动:同会话全部图片路径(空=单图)。
+  final List<String>? paths;
+  final int initialIndex;
 
   @override
   State<ImageViewerPage> createState() => _ImageViewerPageState();
@@ -18,6 +32,28 @@ class ImageViewerPage extends StatefulWidget {
 class _ImageViewerPageState extends State<ImageViewerPage> {
   final _controller = TransformationController();
   var _zoomed = false;
+  late int _index = widget.initialIndex;
+  late final _pageController = PageController(initialPage: _index);
+
+  List<String> get _paths =>
+      (widget.paths == null || widget.paths!.isEmpty)
+      ? [widget.path]
+      : widget.paths!;
+
+  Future<void> _saveCurrent() async {
+    final path = _paths[_index];
+    try {
+      final bytes = await File(path).readAsBytes();
+      final saved = await FilePicker.saveFile(
+        dialogTitle: '保存图片',
+        fileName: path.split('/').last,
+        bytes: bytes,
+      );
+      if (saved != null) showToast('已保存到 $saved');
+    } catch (e) {
+      showToast('保存失败: $e', type: ToastType.error);
+    }
+  }
 
   void _toggleZoom(Offset focalPoint) {
     setState(() {
@@ -40,28 +76,61 @@ class _ImageViewerPageState extends State<ImageViewerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final paths = _paths;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         iconTheme: const IconThemeData(color: Colors.white),
+        title: paths.length > 1
+            ? Text(
+                '${_index + 1} / ${paths.length}',
+                style: const TextStyle(color: Colors.white, fontSize: 14),
+              )
+            : null,
+        actions: [
+          IconButton(
+            tooltip: '保存',
+            icon: const AppGlyph(
+              Icons.download_outlined,
+              color: Colors.white,
+              size: 22,
+            ),
+            onPressed: _saveCurrent,
+          ),
+        ],
       ),
-      body: GestureDetector(
-        onDoubleTapDown: (d) => _toggleZoom(d.localPosition),
-        child: InteractiveViewer(
-          transformationController: _controller,
-          minScale: 0.5,
-          maxScale: 6,
-          child: Center(
-            child: Hero(
-              tag: widget.heroTag ?? widget.path,
-              child: Image.file(
-                File(widget.path),
-                fit: BoxFit.contain,
-                errorBuilder: (_, _, _) => const Icon(
+      body: PageView.builder(
+        controller: _pageController,
+        itemCount: paths.length,
+        physics: _zoomed
+            ? const NeverScrollableScrollPhysics()
+            : const PageScrollPhysics(),
+        onPageChanged: (i) => setState(() {
+          _index = i;
+          _zoomed = false;
+          _controller.value = Matrix4.identity();
+        }),
+        itemBuilder: (context, i) => GestureDetector(
+          onDoubleTapDown: (d) => _toggleZoom(d.localPosition),
+          child: InteractiveViewer(
+            transformationController: i == _index ? _controller : null,
+            minScale: 0.5,
+            maxScale: 6,
+            child: Center(
+              child: Hero(
+                tag: i == widget.initialIndex
+                    ? (widget.heroTag ?? paths[i])
+                    : paths[i],
+                child: Image.file(
+                  File(paths[i]),
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) => const AppGlyph(
                     Icons.broken_image_outlined,
                     color: Colors.white54,
-                    size: 80),
+                    size: 80,
+                  ),
+                ),
               ),
             ),
           ),
@@ -125,6 +194,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage> {
         title: Text(widget.title,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(color: Colors.white, fontSize: 14)),
+        actions: [
+          for (final rate in [1.0, 1.5, 2.0])
+            TextButton(
+              onPressed: () => _player.setRate(rate),
+              child: Text(
+                '${rate}x',
+                style: const TextStyle(color: Colors.white),
+              ),
+            ),
+        ],
       ),
       body: Center(
         child: _error != null

@@ -74,6 +74,11 @@ class Message {
     this.read = false,
     Map<String, String>? reactions,
     this.sendState = 0,
+    this.entities = '',
+    this.expireAfterSec = 0,
+    this.albumId = '',
+    this.spoiler = false,
+    this.edited = false,
   }) : reactions = reactions ?? {};
 
   static const kindText = 0;
@@ -128,6 +133,21 @@ class Message {
 
   /// 表情回应:device_id → emoji。增量更新,天然可交换。
   Map<String, String> reactions;
+
+  /// 富文本实体 JSON(空=纯文本;正文 text 始终纯文本可读)。
+  String entities;
+
+  /// 阅后即焚秒数(0=不焚)。
+  int expireAfterSec;
+
+  /// 相册分组 ID(空=单图)。
+  String albumId;
+
+  /// 媒体剧透模糊。
+  bool spoiler;
+
+  /// 是否被编辑过。
+  bool edited;
 }
 
 /// 本端产生的变更操作(同步协议核心)。append-only,对端 ACK 后压缩。
@@ -428,6 +448,22 @@ class Store {
         'ALTER TABLE peers ADD COLUMN peer_epoch INTEGER NOT NULL DEFAULT 0',
         'peer_epoch',
       );
+      // 富文本/阅后即焚/相册/剧透/已编辑(v2.7 预览,旧库补列)。
+      addCol('messages',
+          "ALTER TABLE messages ADD COLUMN entities TEXT NOT NULL DEFAULT ''",
+          'entities');
+      addCol('messages',
+          'ALTER TABLE messages ADD COLUMN expire_after_sec INTEGER NOT NULL DEFAULT 0',
+          'expire_after_sec');
+      addCol('messages',
+          "ALTER TABLE messages ADD COLUMN album_id TEXT NOT NULL DEFAULT ''",
+          'album_id');
+      addCol('messages',
+          'ALTER TABLE messages ADD COLUMN spoiler INTEGER NOT NULL DEFAULT 0',
+          'spoiler');
+      addCol('messages',
+          'ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0',
+          'edited');
       // ops (peer_id, pseq) 唯一:先清掉历史重复行再建唯一索引。
       _db.execute(
         'DELETE FROM ops WHERE seq NOT IN (SELECT MAX(seq) FROM ops GROUP BY peer_id, pseq)',
@@ -647,8 +683,9 @@ class Store {
       '''INSERT OR IGNORE INTO messages
            (msg_id, conv_id, sender_id, lamport, created_at_ms, kind, text,
             file_id, file_name, file_size, file_sha256, file_path, file_state,
-            duration_ms, read, reactions, send_state)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+            duration_ms, read, reactions, send_state, entities,
+            expire_after_sec, album_id, spoiler, edited)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
       [
         m.msgId,
         m.convId,
@@ -667,6 +704,11 @@ class Store {
         m.read ? 1 : 0,
         jsonEncode(m.reactions),
         m.sendState,
+        m.entities,
+        m.expireAfterSec,
+        m.albumId,
+        m.spoiler ? 1 : 0,
+        m.edited ? 1 : 0,
       ],
     );
     return _db.updatedRows > 0;
@@ -675,6 +717,47 @@ class Store {
   Message? getMessage(String msgId) {
     final rows = _db.select('SELECT * FROM messages WHERE msg_id=?', [msgId]);
     return rows.isEmpty ? null : _messageFromRow(rows.first);
+  }
+
+  /// 编辑消息正文(本地落库;同步由 sync 层发 edited 信封)。
+  bool updateMessageText(String msgId, String text, String entities) {
+    _db.execute(
+      'UPDATE messages SET text=?, entities=?, edited=1 WHERE msg_id=?',
+      [text, entities, msgId],
+    );
+    return _db.updatedRows > 0;
+  }
+
+  /// 全部文件类消息(文件中心:已收/已发文件列表,新→旧)。
+  List<Message> listFileMessages({int limit = 500}) => _db
+      .select(
+        'SELECT * FROM messages WHERE kind IN (1,2,3,4) '
+        'ORDER BY created_at_ms DESC LIMIT ?',
+        [limit],
+      )
+      .map(_messageFromRow)
+      .toList();
+
+  /// 某会话全部媒体(查看器滑动/群文件)。
+  List<Message> listMediaMessages(String convId, {int limit = 500}) => _db
+      .select(
+        'SELECT * FROM messages WHERE conv_id=? AND kind IN (1,3) '
+        'ORDER BY lamport ASC, created_at_ms ASC LIMIT ?',
+        [convId, limit],
+      )
+      .map(_messageFromRow)
+      .toList();
+
+  /// 本地文件占用统计(文件中心存储清理)。
+  ({int count, int bytes}) fileStorageStats() {
+    final rows = _db.select(
+      'SELECT COUNT(*) AS c, COALESCE(SUM(file_size),0) AS b '
+      'FROM messages WHERE kind IN (1,2,3,4) AND file_state=3',
+    );
+    return (
+      count: rows.first['c'] as int,
+      bytes: (rows.first['b'] as num).toInt(),
+    );
   }
 
   /// 消息列表使用全字段稳定游标。Lamport 保证因果顺序，created_at_ms
@@ -924,6 +1007,11 @@ class Store {
     read: ((r['read'] as int? ?? 0) == 1),
     reactions: _decodeReactions(r['reactions'] as String?),
     sendState: (r['send_state'] as int? ?? 0),
+    entities: (r['entities'] as String? ?? ''),
+    expireAfterSec: (r['expire_after_sec'] as int? ?? 0),
+    albumId: (r['album_id'] as String? ?? ''),
+    spoiler: ((r['spoiler'] as int? ?? 0) == 1),
+    edited: ((r['edited'] as int? ?? 0) == 1),
   );
 
   static Map<String, String> _decodeReactions(String? raw) {
