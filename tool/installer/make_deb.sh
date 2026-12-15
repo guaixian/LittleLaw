@@ -41,7 +41,8 @@ Terminal=false
 EOF
 
 # 图标(存在则带上)
-ICON="app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
+ICON="app/linux/icon.png"
+[ -f "$ICON" ] || ICON="app/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
 [ -f "$ICON" ] && cp "$ICON" "$PKG/usr/share/icons/hicolor/256x256/apps/littlelaw.png"
 
 mkdir -p "$OUT"

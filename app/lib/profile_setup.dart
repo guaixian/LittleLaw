@@ -10,7 +10,7 @@ import 'avatar.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
 
-/// 内置图片资产目录:默认头像包(二次元男/女各 4)、聊天壁纸、App icon。
+/// 内置图片资产目录:默认头像包(二次元男/女各 2)、聊天壁纸、App icon。
 /// 图片以 base64 文本内嵌(assets_data.dart),运行时解码缓存。
 class BuiltinAssets {
   static final Map<String, Uint8List> _cache = {};
@@ -35,12 +35,8 @@ class AvatarChoice {
 const avatarPack = <AvatarChoice>[
   AvatarChoice('male_1', '阿澈', avatarMale1B64, false),
   AvatarChoice('male_2', '凛', avatarMale2B64, false),
-  AvatarChoice('male_3', '温言', avatarMale3B64, false),
-  AvatarChoice('male_4', '小野', avatarMale4B64, false),
   AvatarChoice('female_1', '晚晴', avatarFemale1B64, true),
-  AvatarChoice('female_2', '银霜', avatarFemale2B64, true),
   AvatarChoice('female_3', '棠梨', avatarFemale3B64, true),
-  AvatarChoice('female_4', '桃桃', avatarFemale4B64, true),
 ];
 
 class WallpaperChoice {
@@ -302,21 +298,26 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                       ),
                     ),
                     const SizedBox(height: 16),
-                    GridView.count(
-                      crossAxisCount: 4,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      mainAxisSpacing: 14,
-                      crossAxisSpacing: 14,
-                      childAspectRatio: 0.82,
-                      children: [
-                        for (final c in choices)
-                          _AvatarTile(
-                            choice: c,
-                            selected: c.id == _selected.id,
-                            onTap: () => setState(() => _selected = c),
-                          ),
-                      ],
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 280),
+                        child: GridView.count(
+                          crossAxisCount: 2,
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          mainAxisSpacing: 14,
+                          crossAxisSpacing: 14,
+                          childAspectRatio: 0.82,
+                          children: [
+                            for (final c in choices)
+                              _AvatarTile(
+                                choice: c,
+                                selected: c.id == _selected.id,
+                                onTap: () => setState(() => _selected = c),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 22),
                     Text('昵称', style: GlassText.label(p)),

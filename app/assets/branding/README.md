@@ -1,47 +1,24 @@
 # LittleLaw 应用图标
 
-## 设计
+当前图标:二次元少女抱薄荷气泡(用户确认稿)。母版为方形图,圆角版由脚本加透明圆角遮罩。
 
-- 原创组合标：粗几何 **L** 与左右平衡的实心天平，避免在小尺寸依赖细线、文字或复杂纹样。
-- 背景：`#06162E → #0A4267 → #007F91` 深蓝／青色对角渐变，叠加低透明度光晕与玻璃面板。
-- 前景：纯白色，主图形占画布约 62.5%，最细悬挂杆也有 40/1024 的画布宽度，便于 16 px 识别。
-- iOS 使用不透明方形源图，由系统应用圆角；macOS、Windows 和 Android 旧版图标使用透明圆角版本。
-- Android 8.0+ 另含自适应背景与前景，主图形位于安全区内。
+## 入库方式(重要)
 
-## 可复现源文件
+GitHub App 推送通道只支持 UTF-8 文本,二进制 icon 无法直接入库。因此:
 
-- `littlelaw_icon.svg`：可编辑矢量源，1024 × 1024 viewBox。
-- `littlelaw_icon_1024.png`：不透明方形母版。
-- `littlelaw_icon_rounded_1024.png`：透明圆角母版。
-- `preview.png`：含 16、24、32、48、64、96 px 原生尺寸预览的展示板，不是运行时资源。
+- 五端全部 icon 尺寸以 base64 文本存放在 `app/tool/icon_assets/**/*.b64`(与目标路径镜像)。
+- 各平台构建前自动解码还原:`app/tool/decode_icons.dart`
+  (Android gradle `decodeAppIcons` 任务、iOS/macOS "Decode App Icons" 构建阶段、
+  Windows/Linux CMake configure 时执行)。
+- 仓库里现有的 icon PNG/ICO 是旧占位文件,构建时会被解码覆盖,不要手动提交二进制改动。
+- `icon_master.b64`:1024px JPEG 母版。`littlelaw_icon.svg`:内嵌位图的预览包装,非矢量源。
 
-这些品牌文件只用于设计和生成，不需要加入 `pubspec.yaml` 的运行时 assets。
-
-## 生成与检查
-
-在 `app/` 目录使用已安装 Pillow 的 Python：
-
-```powershell
-python tool/generate_app_icons.py
-python tool/generate_app_icons.py --check
-```
-
-也可以从其他工作目录使用脚本的绝对路径。脚本定位自身所在的 `app/`，只写入品牌文件和各平台图标资源，不需要网络、第三方账户或凭据。除 Pillow 外无额外 Python 依赖。
-
-脚本会：
-
-1. 重建 SVG、母版 PNG 和预览图。
-2. 生成 Android 48/72/96/144/192 px 旧版 mipmap，以及 108/162/216/324/432 px 自适应背景、前景。
-3. 按现有 `Contents.json` 生成全部 iOS 和 macOS PNG。
-4. 生成包含 16/24/32/48/64/128/256 px 图像的 Windows `app_icon.ico`。
-5. 自动检查像素尺寸、颜色模式、透明圆角、Contents.json 槽位、自适应 XML 引用和 ICO 帧。
-
-## 可选 ICNS（仅在 macOS）
-
-Xcode 直接使用 `macos/Runner/Assets.xcassets/AppIcon.appiconset`，通常不需要单独提交 ICNS。如构建流程确需 ICNS，可在 Mac 上运行：
+## 重新生成
 
 ```sh
-python3 tool/generate_app_icons.py --icns build/LittleLaw.icns
+python3 app/tool/generate_app_icons.py <母版图路径>   # 需 Pillow,方形 >=1024px
+dart app/tool/decode_icons.dart                      # 本地还原二进制验证
 ```
 
-脚本会建立临时 `.iconset`，调用系统 `iconutil`，并将结果写到指定路径；临时目录会自动清理。
+生成范围:Android mipmap+自适应前景/背景、iOS appiconset、macOS appiconset、
+Windows ICO(16-256)、Linux icon.png、branding 母版/预览。PNG 均 256 色量化压缩。
