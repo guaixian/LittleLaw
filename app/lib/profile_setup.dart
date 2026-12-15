@@ -181,10 +181,7 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
         await widget.engine.renameDevice(name);
         widget.engine.sync.broadcastProfile();
       }
-      await ProfilePrefs.save(
-        signatureText: _sig.text.trim(),
-        markDone: true,
-      );
+      await ProfilePrefs.save(signatureText: _sig.text.trim(), markDone: true);
       if (mounted) Navigator.of(context).pop(true);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -218,6 +215,16 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              if (widget.firstRun) ...[
+                                Text(
+                                  '最后一步',
+                                  style: GlassText.caption(p).copyWith(
+                                    color: p.accent,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                              ],
                               Text(
                                 widget.firstRun ? '先认识一下' : '更换头像',
                                 style: GlassText.largeTitle(p),
@@ -225,8 +232,9 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                               const SizedBox(height: 4),
                               Text(
                                 '选一张头像,起个昵称——配对的设备会看到它',
-                                style: GlassText.body(p)
-                                    .copyWith(color: p.textSecondary),
+                                style: GlassText.body(
+                                  p,
+                                ).copyWith(color: p.textSecondary),
                               ),
                             ],
                           ),
@@ -236,14 +244,15 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                             onPressed: _busy ? null : _skip,
                             child: Text(
                               '跳过',
-                              style: GlassText.body(p)
-                                  .copyWith(color: p.accent),
+                              style: GlassText.body(
+                                p,
+                              ).copyWith(color: p.accent),
                             ),
                           ),
                       ],
                     ),
                     const SizedBox(height: 24),
-                    // 大预览:选中头像 + 渐变光环,切换带弹簧缩放。
+                    // 预览:选中头像,简洁圆图无光环。
                     Center(
                       child: AnimatedSwitcher(
                         duration: const Duration(milliseconds: 380),
@@ -254,20 +263,13 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                         ),
                         child: Container(
                           key: ValueKey(_selected.id),
-                          width: 132,
-                          height: 132,
+                          width: 104,
+                          height: 104,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            gradient: p.accentGradient,
-                            boxShadow: [
-                              BoxShadow(
-                                color: p.accent.withValues(alpha: 0.38),
-                                blurRadius: 36,
-                                offset: const Offset(0, 14),
-                              ),
-                            ],
+                            border: Border.all(color: p.separator, width: 1),
                           ),
-                          padding: const EdgeInsets.all(3.5),
+                          padding: const EdgeInsets.all(2),
                           child: ClipOval(
                             child: Image(
                               image: _selected.image,
@@ -286,15 +288,15 @@ class _ProfileSetupPageState extends State<ProfileSetupPage> {
                     const SizedBox(height: 20),
                     Center(
                       child: GlassSegmentedControl<bool>(
-                      values: const [false, true],
-                      labelOf: (v) => v ? '女生' : '男生',
-                      selected: _female,
-                      onChanged: (v) => setState(() {
-                        _female = v;
-                        _selected = avatarPack.firstWhere(
-                          (c) => c.female == v,
-                        );
-                      }),
+                        values: const [false, true],
+                        labelOf: (v) => v ? '女生' : '男生',
+                        selected: _female,
+                        onChanged: (v) => setState(() {
+                          _female = v;
+                          _selected = avatarPack.firstWhere(
+                            (c) => c.female == v,
+                          );
+                        }),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -377,18 +379,12 @@ class _AvatarTile extends StatelessWidget {
               curve: const Cubic(0.32, 1.2, 0.42, 1),
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: selected ? p.accentGradient : null,
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: p.accent.withValues(alpha: 0.35),
-                          blurRadius: 18,
-                          offset: const Offset(0, 6),
-                        ),
-                      ]
-                    : null,
+                border: Border.all(
+                  color: selected ? p.accent : Colors.transparent,
+                  width: 2.5,
+                ),
               ),
-              padding: EdgeInsets.all(selected ? 3 : 0),
+              padding: const EdgeInsets.all(3),
               child: ClipOval(
                 child: Image(
                   image: choice.image,

@@ -3,8 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'glass_tokens.dart';
 
-/// 皮肤定义:主色 + 渐变辅色。主色用于主按钮/选中态,
-/// 渐变用于我方气泡、身份卡、关键按钮。
+/// 皮肤定义:主色 + 渐变辅色。皮肤只控制背景/个人卡/氛围色
+/// (背景渐变、光晕、个人卡、我方气泡),图标不跟皮肤变色。
 ///
 /// 迁移到液态玻璃后用 [GlassPalette] 承载实际色值;Skin 只保留品牌色,
 /// 其余(背景、玻璃、文字层级)全部由亮/暗色板派生。

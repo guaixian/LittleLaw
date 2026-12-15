@@ -7,12 +7,15 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'avatar.dart';
 import 'chat_page.dart';
 import 'connection_status.dart';
 import 'feature_store.dart';
+import 'globals.dart';
 import 'media_bubble.dart';
+import 'share_out.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
@@ -52,7 +55,7 @@ Widget _switchRow({
   required String title,
   String? subtitle,
   required bool value,
-  required ValueChanged<bool> onChanged,
+  required ValueChanged<bool>? onChanged,
 }) {
   return GlassRow(
     icon: icon,
@@ -60,7 +63,7 @@ Widget _switchRow({
     title: title,
     subtitle: subtitle,
     trailing: Switch(value: value, onChanged: onChanged),
-    onTap: () => onChanged(!value),
+    onTap: onChanged == null ? null : () => onChanged(!value),
   );
 }
 
@@ -248,6 +251,26 @@ class _DeviceCenterPageState extends State<DeviceCenterPage> {
             danger: true,
             onTap: () async {
               Navigator.of(dialogContext).pop();
+              final ok = await showDialog<bool>(
+                context: context,
+                builder: (ctx) => AlertDialog(
+                  title: const Text('解除配对'),
+                  content: Text(
+                    '与 ${peer.deviceName} 解除配对?双方将删除全部聊天记录与信任关系。',
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text('取消'),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('解除'),
+                    ),
+                  ],
+                ),
+              );
+              if (ok != true || !mounted) return;
               await engine.unpair(peer.deviceId);
               if (mounted) {
                 setState(() {});
@@ -478,8 +501,16 @@ class _FileCenterPageState extends State<FileCenterPage> {
           '${formatBytes(m.fileSize ?? 0)} · $stateText · ${_fmtTime(m.createdAtMs)}',
       onTap: () async {
         if (m.fileState == Message.fileStateDone && m.filePath != null) {
-          await engine.plaintextPathFor(m);
-          showToast('文件在:${m.filePath}');
+          final plain = await engine.plaintextPathFor(m);
+          if (Platform.isAndroid) {
+            await ShareOut.openWithOther(plain);
+          } else if (Platform.isWindows ||
+              Platform.isMacOS ||
+              Platform.isLinux) {
+            await ShareOut.revealInFolder(plain);
+          } else {
+            showToast('该平台暂不支持直接打开,可在聊天里长按分享');
+          }
         } else {
           final peerId = m.convId.startsWith('g:')
               ? m.senderId
@@ -494,6 +525,8 @@ class _FileCenterPageState extends State<FileCenterPage> {
           if (peerId != null) {
             unawaited(engine.receiveFile(peerId, m));
             showToast('开始拉取 ${m.fileName}');
+          } else {
+            showToast('发送者已不在联系人中,无法拉取该文件', type: ToastType.info);
           }
         }
       },
@@ -558,7 +591,31 @@ class FavoritesPage extends StatelessWidget {
               title: f.preview.isEmpty ? f.title : f.preview,
               subtitle: '${f.title} · ${_fmtTime(f.atMs)}',
               chevron: true,
-              onTap: () => onOpenConv?.call(f.convKey, f.msgId),
+              onTap: () {
+                if (onOpenConv != null) {
+                  onOpenConv!(f.convKey, f.msgId);
+                  return;
+                }
+                // 默认直接打开会话并定位(旧版回调从未传入,点了无反应)。
+                final group = engine.groupById(f.convKey);
+                final peer = group != null
+                    ? peerForGroupChat(engine, group)
+                    : engine.peerById(f.convKey);
+                if (peer == null) {
+                  showToast('该会话已不存在(可能已解除配对)', type: ToastType.info);
+                  return;
+                }
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ChatPage(
+                      peer: peer,
+                      engine: engine,
+                      group: group,
+                      highlightMsgId: f.msgId,
+                    ),
+                  ),
+                );
+              },
               onLongPress: () => FeatureStore.toggleFavorite(f),
             ),
         ]),
@@ -641,21 +698,10 @@ class _NotificationSettingsPageState extends State<NotificationSettingsPage> {
           icon: Icons.notifications_outlined,
           color: const Color(0xFFFF2D78),
           title: '消息通知',
-          subtitle: '新消息本地通知(后台经推送唤醒拉取)',
+          subtitle: '新消息提示音与震动(后台经推送唤醒拉取)',
           value: FeatureStore.notifyEnabled.value,
           onChanged: (v) async {
             await FeatureStore.setNotify(v);
-            setState(() {});
-          },
-        ),
-        _switchRow(
-          icon: Icons.visibility_outlined,
-          color: const Color(0xFF2AABEE),
-          title: '通知显示内容预览',
-          subtitle: '关闭后只显示「收到一条新消息」',
-          value: FeatureStore.notifyPreview.value,
-          onChanged: (v) async {
-            await FeatureStore.setNotifyPreview(v);
             setState(() {});
           },
         ),
@@ -1029,7 +1075,7 @@ class _MigrationWizardPageState extends State<MigrationWizardPage> {
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     final steps = [
-      ('在旧设备创建加密备份', '设置 → 数据与存储 → 创建备份,设置口令并保存备份文件。'),
+      ('在旧设备创建加密备份', '设置 → 服务器设置 → 备份与恢复,设置口令并保存备份文件。'),
       ('把备份文件传到新设备', '可用 LittleLaw 文件传输、数据线或 NAS,文件已口令加密。'),
       ('在新设备恢复', '首次启动或设置 → 恢复备份,输入口令。身份沿用,好友无需重新配对。'),
       ('核对安全码', '恢复后到设备中心逐台核对安全码,确认身份未被冒用。'),
@@ -1082,6 +1128,14 @@ class _BackupNasPageState extends State<BackupNasPage> {
   String? _dir;
 
   @override
+  void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => _dir = prefs.getString('backup_nas_dir'));
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     return _page(context, '备份到文件 / NAS', [
@@ -1098,7 +1152,11 @@ class _BackupNasPageState extends State<BackupNasPage> {
           chevron: true,
           onTap: () async {
             final dir = await FilePicker.getDirectoryPath();
-            if (dir != null && mounted) setState(() => _dir = dir);
+            if (dir != null) {
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.setString('backup_nas_dir', dir);
+              if (mounted) setState(() => _dir = dir);
+            }
           },
         ),
         GlassRow(
@@ -1118,7 +1176,7 @@ class _BackupNasPageState extends State<BackupNasPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
           child: Text(
-            '已选目录:$_dir\n创建备份入口:设置 → 数据与存储 → 创建备份,保存时选择此目录。',
+            '已选目录:$_dir\n创建备份入口:设置 → 服务器设置 → 备份与恢复,保存时选择此目录。',
             style: GlassText.caption(p),
           ),
         ),
@@ -1157,7 +1215,7 @@ class _DesktopDaemonSettingsPageState extends State<DesktopDaemonSettingsPage> {
                   await FeatureStore.setTray(v);
                   setState(() {});
                 }
-              : (_) {},
+              : null,
         ),
         _switchRow(
           icon: Icons.power_settings_new,
@@ -1170,7 +1228,7 @@ class _DesktopDaemonSettingsPageState extends State<DesktopDaemonSettingsPage> {
                   await FeatureStore.setLaunchAtLogin(v);
                   setState(() {});
                 }
-              : (_) {},
+              : null,
         ),
         const GlassRow(
           icon: Icons.keyboard_outlined,

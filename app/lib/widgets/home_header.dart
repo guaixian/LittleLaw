@@ -7,8 +7,8 @@ import '../theme/glass_tokens.dart';
 import 'glass.dart';
 import 'app_icon.dart';
 
-/// 首页头(移动/桌面共用):个人渐变卡 + 快捷功能横滑。
-/// 样式走当前原版皮肤体系(accent 渐变/玻璃),布局取 ui3 首页的丰富度。
+/// 首页头(移动/桌面共用):个人皮肤渐变卡 + 快捷功能横滑。
+/// 皮肤只染背景/个人卡,图标无底座、不跟皮肤变色。
 class HomeQuickAction {
   const HomeQuickAction({
     required this.icon,
@@ -64,16 +64,7 @@ class HomeProfileCard extends StatelessWidget {
           compact ? 14 : 16 - 6 * shrink,
         ),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Color.lerp(p.accent, Colors.white, 0.10)!,
-              p.accent,
-              p.accentAlt,
-            ],
-            stops: const [0.0, 0.55, 1.0],
-          ),
+          gradient: p.heroGradient,
           borderRadius: BorderRadius.circular(28),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.45),
@@ -81,7 +72,7 @@ class HomeProfileCard extends StatelessWidget {
           ),
           boxShadow: [
             BoxShadow(
-              color: p.accent.withValues(alpha: 0.38),
+              color: p.skin.withValues(alpha: 0.38),
               blurRadius: 26,
               offset: const Offset(0, 12),
             ),
@@ -152,10 +143,10 @@ class HomeProfileCard extends StatelessWidget {
                   ),
                 ),
                 if (onScan != null)
-                  _cardIconBtn(Icons.qr_code_scanner_rounded, onScan!),
+                  _cardIconBtn(p, Icons.qr_code_scanner_rounded, onScan!),
                 if (onSearch != null) ...[
                   const SizedBox(width: 8),
-                  _cardIconBtn(Icons.search_rounded, onSearch!),
+                  _cardIconBtn(p, Icons.search_rounded, onSearch!),
                 ],
               ],
             ),
@@ -167,15 +158,16 @@ class HomeProfileCard extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _badge(Icons.lock_outline_rounded, '端到端加密'),
+                    _badge(p, Icons.lock_outline_rounded, '端到端加密'),
                     const SizedBox(width: 8),
-                  _badge(
-                    Icons.circle,
-                    online > 0 ? '$online 台在线' : '设备离线',
-                    dot: online > 0,
-                  ),
+                    _badge(
+                      p,
+                      Icons.circle,
+                      online > 0 ? '$online 台在线' : '设备离线',
+                      dot: online > 0,
+                    ),
                     const SizedBox(width: 8),
-                    _badge(Icons.devices_other, '已配对 ${peers.length} 台'),
+                    _badge(p, Icons.devices_other, '已配对 ${peers.length} 台'),
                   ],
                 ),
               ),
@@ -186,24 +178,23 @@ class HomeProfileCard extends StatelessWidget {
     );
   }
 
-  Widget _cardIconBtn(IconData icon, VoidCallback onTap) {
+  Widget _cardIconBtn(GlassPalette p, IconData icon, VoidCallback onTap) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
+      child: SizedBox(
         width: 38,
         height: 38,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.20),
-          shape: BoxShape.circle,
-          border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
-        ),
-        child: AppGlyph(icon, size: 19, color: Colors.white),
+        child: Center(child: AppGlyph(icon, size: 22, color: Colors.white)),
       ),
     );
   }
 
-  Widget _badge(IconData icon, String label, {bool dot = false}) {
+  Widget _badge(
+    GlassPalette p,
+    IconData icon,
+    String label, {
+    bool dot = false,
+  }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
       decoration: BoxDecoration(
@@ -243,11 +234,7 @@ class HomeProfileCard extends StatelessWidget {
 /// 快捷功能:单行横向滑动,露出下一个按钮的半个提示可滑,
 /// 边缘渐隐 + 底部指示点。移动/桌面左栏共用。
 class HomeQuickGrid extends StatefulWidget {
-  const HomeQuickGrid({
-    super.key,
-    required this.actions,
-    this.compact = false,
-  });
+  const HomeQuickGrid({super.key, required this.actions, this.compact = false});
 
   final List<HomeQuickAction> actions;
   final bool compact;
@@ -286,20 +273,21 @@ class _HomeQuickGridState extends State<HomeQuickGrid> {
     final p = GlassPalette.of(context);
     final actions = widget.actions;
     final compact = widget.compact;
-    // 一屏露出约 4.5 个(桌面窄栏 3.5 个),半个按钮提示可左右滑。
-    final visible = compact ? 3.5 : 4.5;
+    // 按钮缩小一档:移动一屏约 5 个,桌面窄栏约 4 个,仍可横滑。
+    final visible = compact ? 4.0 : 5.0;
     final dots = (actions.length / visible.floor()).ceil().clamp(1, 4);
     final activeDot = dots <= 1
         ? 0
         : (_progress * (dots - 1)).round().clamp(0, dots - 1);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 6, 0, 4),
+      // 与上方个人卡拉开距离(卡底 margin 4 + 18),下方收紧接最近会话。
+      padding: EdgeInsets.fromLTRB(0, compact ? 14 : 18, 0, 2),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           LayoutBuilder(
             builder: (context, constraints) {
-              const spacing = 10.0;
+              const spacing = 8.0;
               const sidePad = 16.0;
               final itemWidth =
                   (constraints.maxWidth - sidePad - spacing * visible.ceil()) /
@@ -323,15 +311,14 @@ class _HomeQuickGridState extends State<HomeQuickGrid> {
                 },
                 blendMode: BlendMode.dstIn,
                 child: SizedBox(
-                  height: compact ? 88 : 98,
+                  height: compact ? 60 : 68,
                   child: ListView.separated(
                     controller: _controller,
                     scrollDirection: Axis.horizontal,
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.symmetric(horizontal: sidePad),
                     itemCount: actions.length,
-                    separatorBuilder: (_, _) =>
-                        const SizedBox(width: spacing),
+                    separatorBuilder: (_, _) => const SizedBox(width: spacing),
                     itemBuilder: (context, i) {
                       final a = actions[i];
                       return GestureDetector(
@@ -339,24 +326,23 @@ class _HomeQuickGridState extends State<HomeQuickGrid> {
                         child: SizedBox(
                           width: itemWidth,
                           child: GlassContainer(
-                            radius: 22,
+                            radius: 16,
                             padding: const EdgeInsets.symmetric(vertical: 6),
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                AppIconTile(
+                                AppGlyph(
                                   a.icon,
-                                  size: compact ? 36 : 44,
-                                  circle: true,
+                                  size: compact ? 20 : 22,
                                   color: a.color,
                                 ),
-                                const SizedBox(height: 7),
+                                const SizedBox(height: 4),
                                 Text(
                                   a.label,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: GlassText.caption(p).copyWith(
-                                    fontSize: 12,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
@@ -372,7 +358,7 @@ class _HomeQuickGridState extends State<HomeQuickGrid> {
             },
           ),
           if (dots > 1) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [

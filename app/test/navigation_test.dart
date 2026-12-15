@@ -205,7 +205,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      // 首页头(个人卡+宫格)在左栏上方,先滚动露出会话行。
+      // 会话列顶部只有搜索+新建群聊,会话行直接可见。
       await tester.drag(
         find.byType(CustomScrollView).first,
         const Offset(0, -520),
@@ -252,7 +252,7 @@ void main() {
     }
   });
 
-  testWidgets('桌面汉堡菜单分别进入发现与联系人，设置在菜单里', (tester) async {
+  testWidgets('桌面导航栏分别进入发现与联系人，设置在导航栏', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -269,25 +269,18 @@ void main() {
     activeEngine = engine;
     try {
       await tester.pumpWidget(const MaterialApp(home: AdaptiveHomeShell()));
-      // 左侧导航栏常驻,汉堡菜单同为导航入口。
-      expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.settings_outlined), findsOneWidget); // 左侧导航栏
+      // 左侧导航栏常驻,无汉堡菜单。
+      expect(find.byIcon(Icons.menu_rounded), findsNothing);
+      expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.menu_rounded));
-      await tester.pump(const Duration(milliseconds: 500));
-      expect(find.text(L10n.t('nav.settings')), findsOneWidget);
-      await tester.tap(find.text(L10n.t('nav.discovery')).last);
+      await tester.tap(find.byTooltip(L10n.t('nav.discovery')));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byType(DevicesPage), findsOneWidget);
       expect(find.byType(ContactsPage), findsNothing);
       expect(find.byType(ConnectPage), findsNothing);
 
-      await tester.tap(find.byTooltip('返回聊天'));
-      await tester.pump();
-      await tester.tap(find.byIcon(Icons.menu_rounded));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text(L10n.t('nav.contacts')).last);
+      await tester.tap(find.byTooltip(L10n.t('nav.contacts')));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.byType(ContactsPage), findsOneWidget);

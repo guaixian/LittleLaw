@@ -517,69 +517,181 @@ Widget _pinBlockIn(BuildContext context, String pin) {
       gradient: p.accentGradient,
       borderRadius: BorderRadius.circular(18),
     ),
-    child: Text(
-      pin,
-      style: TextStyle(
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        pin,
+        maxLines: 1,
+        style: TextStyle(
         fontSize: 34,
         fontWeight: FontWeight.bold,
         letterSpacing: 8,
-        color: p.onAccent,
+          color: p.onAccent,
+        ),
       ),
     ),
   );
 }
 
+/// 已弹窗/排队中的配对请求(去重:回放+实时事件可能重复投递)。
+final _pairDialogShown = <String>{};
+bool _pairDialogOpen = false;
+final _pairDialogQueue = <PairRequestEvent>[];
+
 /// 收到配对请求 → PIN 核对弹窗(BootPage 全局挂接,桌面壳也有响应)。
+/// 排队逐个弹、去重、导航未就绪时重试——旧版 ctx 为空直接丢弃,
+/// 请求在对方等到超时也不弹窗。
 void showPairRequestDialog(PairRequestEvent event) {
-  final ctx = navigatorKey.currentContext;
-  if (ctx == null) return;
-  showDialog<void>(
-    context: ctx,
-    barrierDismissible: false,
-    builder: (dctx) {
-      final p = GlassPalette.of(dctx);
-      return AlertDialog(
-        scrollable: true,
-        title: const Text('配对请求'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              '${event.requester.deviceName} (${event.requester.platform}) 请求与本机配对',
-              textAlign: TextAlign.center,
-              style: GlassText.body(p),
-            ),
-            const SizedBox(height: GlassSpace.xl),
-            Text('与对方设备核对 PIN 码', style: GlassText.caption(p)),
-            const SizedBox(height: GlassSpace.sm),
-            _pinBlockIn(dctx, event.pin),
-            const SizedBox(height: GlassSpace.sm),
-            Text(
-              'PIN 不一致说明链路可能被监听,请拒绝',
-              textAlign: TextAlign.center,
-              style: GlassText.caption(p).copyWith(color: p.critical),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              activeEngine?.respondPair(event.requestId, false);
-              Navigator.of(dctx).pop();
-            },
-            child: const Text('拒绝'),
-          ),
-          FilledButton(
-            onPressed: () {
-              activeEngine?.respondPair(event.requestId, true);
-              Navigator.of(dctx).pop();
-            },
-            child: const Text('PIN 一致,同意'),
-          ),
-        ],
+  if (!_pairDialogShown.add(event.requestId)) return;
+  _pairDialogQueue.add(event);
+  unawaited(_drainPairDialogQueue());
+}
+
+Future<void> _drainPairDialogQueue() async {
+  if (_pairDialogOpen) return;
+  _pairDialogOpen = true;
+  try {
+    while (_pairDialogQueue.isNotEmpty) {
+      final event = _pairDialogQueue.removeAt(0);
+      if (event.completer.isCompleted) continue;
+      // 导航未就绪(启动早期)等一等,别把请求丢掉。
+      BuildContext? ctx;
+      for (var i = 0; i < 50; i++) {
+        ctx = navigatorKey.currentContext;
+        if (ctx != null && ctx.mounted) break;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      if (ctx == null || !ctx.mounted || event.completer.isCompleted) {
+        continue;
+      }
+      showToast(
+        '${event.requester.deviceName} 请求与本机配对',
+        type: ToastType.info,
       );
-    },
-  );
+      await showDialog<void>(
+        context: ctx,
+        barrierDismissible: false,
+        builder: (dctx) => PairRequestDialog(event: event),
+      );
+    }
+  } finally {
+    _pairDialogOpen = false;
+  }
+}
+
+/// 配对请求窗口:皮肤氛围 + 对方设备信息 + 安全码 + 接受/拒绝。
+class PairRequestDialog extends StatelessWidget {
+  const PairRequestDialog({super.key, required this.event});
+
+  final PairRequestEvent event;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
+    final r = event.requester;
+    final platformIcon =
+        (r.platform == 'android' || r.platform == 'ios')
+            ? Icons.smartphone_rounded
+            : Icons.computer_rounded;
+    final model = r.deviceModel.isNotEmpty ? r.deviceModel : r.platform;
+    void respond(bool accept) {
+      activeEngine?.respondPair(event.requestId, accept);
+      Navigator.of(context).pop();
+    }
+
+    return Dialog(
+      key: const ValueKey('pair-request-dialog'),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+      backgroundColor: Colors.transparent,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 400),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(28),
+          child: Stack(
+            children: [
+              const Positioned.fill(child: GlassBackground()),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircleAvatar(
+                      radius: 34,
+                      backgroundColor: p.accentTint,
+                      child: AppGlyph(platformIcon, size: 32, color: p.accent),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      r.deviceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GlassText.title2(p),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '$model · ${event.host}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GlassText.caption(p),
+                    ),
+                    const SizedBox(height: 10),
+                    Text('请求与本机配对', style: GlassText.body(p)),
+                    const SizedBox(height: 20),
+                    Text('安全码 · 与对方设备核对一致', style: GlassText.caption(p)),
+                    const SizedBox(height: 8),
+                    _pinBlockIn(context, event.pin),
+                    const SizedBox(height: 10),
+                    Text(
+                      '不一致说明链路可能被监听,请拒绝',
+                      textAlign: TextAlign.center,
+                      style:
+                          GlassText.caption(p).copyWith(color: p.critical),
+                    ),
+                    const SizedBox(height: 22),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            key: const ValueKey('pair-reject'),
+                            onPressed: () => respond(false),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.critical,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            child: const Text('拒绝'),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: FilledButton(
+                            key: const ValueKey('pair-accept'),
+                            onPressed: () => respond(true),
+                            style: FilledButton.styleFrom(
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            child: const Text('安全码一致,接受'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// 主动向发现的设备发起配对(等待对方同意,显示本端 PIN)。
@@ -635,7 +747,22 @@ Future<void> startPairFlow(
       },
     ).whenComplete(() => dialog.closed = true),
   );
-  final result = await engine.requestPair(device);
+  PairResult result;
+  try {
+    result = await engine.requestPair(device);
+  } catch (e) {
+    // 连接失败(对方防火墙/端口不通/已离线)以前静默抛出:等待弹窗
+    // 不关、无提示,对方自然也不弹窗。明确报错并关弹窗。
+    dialog.close();
+    if (!cancelled) {
+      showToast(
+        '配对请求没送达 ${device.info.deviceName}:对方可能离线或网络不通($e)',
+        type: ToastType.error,
+      );
+    }
+    onFinished?.call();
+    return;
+  }
   dialog.close(); // 只关等待弹窗自己,不误 pop 期间压上来的来电页等
   if (cancelled) {
     // 竞态兜底:取消前对方恰好点了同意 → 静默解绑回滚,并提示。
@@ -1257,7 +1384,11 @@ class _DevicesPageState extends State<DevicesPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    AppGlyph(Icons.search_rounded, size: 18, color: p.textMuted),
+                    AppGlyph(
+                      Icons.search_rounded,
+                      size: 18,
+                      color: p.textMuted,
+                    ),
                     const SizedBox(width: 6),
                     Text(
                       L10n.t('common.search'),
@@ -1663,7 +1794,11 @@ class ConnectPage extends StatelessWidget {
               shadow: false,
               child: Row(
                 children: [
-                  AppGlyph(Icons.lock_outline_rounded, size: 20, color: p.accent),
+                  AppGlyph(
+                    Icons.lock_outline_rounded,
+                    size: 20,
+                    color: p.accent,
+                  ),
                   const SizedBox(width: GlassSpace.md),
                   Expanded(
                     child: Text(
@@ -1976,7 +2111,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 icon: Icons.wallpaper_rounded,
                 iconColor: const Color(0xFFAF52DE),
                 title: '聊天壁纸',
-                subtitle: ProfilePrefs.wallpaper?.name ?? '默认 Telegram 底',
+                subtitle: ProfilePrefs.wallpaper?.name ?? '默认皮肤底',
                 chevron: true,
                 onTap: _pickWallpaper,
               ),
@@ -2055,8 +2190,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 chevron: true,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) =>
-                        NotificationSettingsPage(engine: engine),
+                    builder: (_) => NotificationSettingsPage(engine: engine),
                   ),
                 ),
               ),
@@ -2098,18 +2232,6 @@ class _ProfilePageState extends State<ProfilePage> {
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(
                     builder: (_) => const ClipboardHistoryPage(),
-                  ),
-                ),
-              ),
-              GlassRow(
-                icon: Icons.folder_copy_outlined,
-                iconColor: const Color(0xFF5C7CFA),
-                title: '聊天文件夹',
-                subtitle: '自定义会话分组',
-                chevron: true,
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => FolderManagePage(engine: engine),
                   ),
                 ),
               ),

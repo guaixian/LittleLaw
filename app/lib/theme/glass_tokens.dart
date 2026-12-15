@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// ---------------------------------------------------------------------------
-/// 原版液态玻璃设计 token(样式还原预览:原版配色/渐变/光晕 + 当前布局)
+/// 设计 token(皮肤只控制背景/个人卡/氛围色;图标与 accent 固定蓝色,不跟皮肤变)
 ///
 /// 页面里禁止再写死颜色/字号/圆角:一律走 [GlassPalette]、[GlassText]、
 /// [GlassRadius]、[GlassSpace]。调色板通过 ThemeExtension 挂在 ThemeData 上,
@@ -76,6 +76,8 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     required this.blobPink,
     required this.accent,
     required this.accentAlt,
+    required this.skin,
+    required this.skinAlt,
     required this.accentTint,
     required this.onAccent,
     required this.textPrimary,
@@ -117,6 +119,10 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
   // 强调色
   final Color accent;
   final Color accentAlt;
+
+  /// 皮肤氛围色:只用于背景渐变/光晕/个人卡/我方气泡,不染图标。
+  final Color skin;
+  final Color skinAlt;
   final Color accentTint;
   final Color onAccent;
 
@@ -153,7 +159,7 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
 
   bool get isDark => brightness == Brightness.dark;
 
-  /// 原版底:蓝紫粉柔和渐变 + 三团光晕(GlassBackground)。
+  /// 背景:皮肤色调的柔和渐变(底色仍近白/深空,带一点颜色)。
   LinearGradient get backgroundGradient => LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
@@ -161,22 +167,21 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     stops: const [0.0, 0.55, 1.0],
   );
 
-  /// 主操作/我方气泡:皮肤双色渐变(精修版,非高饱和塑料渐变)。
+  /// 氛围渐变:我方气泡/关键按钮走皮肤双色。
   LinearGradient get accentGradient => LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [accent, accentAlt],
+    colors: [skin, skinAlt],
   );
 
-  /// 辉光退化为皮肤渐变(原版无彩虹辉光)。
   LinearGradient get glowGradient => accentGradient;
 
-  /// 个人卡/身份区:深空极光渐变(皮肤色压暗 + 紫青辉光),白字可读,
-  /// 替代旧版高饱和实色渐变块。
+  /// 个人卡/身份区:皮肤双色渐变,白字可读。
   LinearGradient get heroGradient => LinearGradient(
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
-    colors: [accent, accentAlt],
+    colors: [Color.lerp(skin, Colors.white, 0.10)!, skin, skinAlt],
+    stops: const [0.0, 0.55, 1.0],
   );
 
   /// 内容卡:半透明玻璃面,极光底色透上来;顶部高光由组件叠加。
@@ -203,49 +208,53 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       : const Color(0xFF2E2A28);
 
   static GlassPalette light(Color primary, Color accent) {
-    // 原版浅色(v2.6.16 前):蓝紫粉渐变底 + 光晕 + 近白玻璃卡。
+    // 皮肤只染背景/光晕/个人卡/气泡;accent 与图标固定蓝色。
     const canvas = Color(0xFFF4F5FA);
+    const accentColor = Color(0xFF007AFF);
     return GlassPalette(
       brightness: Brightness.light,
       canvas: canvas,
-      gradientTop: const Color(0xFFFCFCFE),
-      gradientMid: const Color(0xFFEAEFFA),
-      gradientBottom: const Color(0xFFF8EEF5),
-      blobBlue: const Color(0xFF7FA6F0).withValues(alpha: 0.24),
-      blobPurple: const Color(0xFFB58AE8).withValues(alpha: 0.20),
-      blobPink: const Color(0xFFF5A8C0).withValues(alpha: 0.16),
-      accent: primary,
-      accentAlt: accent,
-      accentTint: primary.withValues(alpha: 0.12),
-      onAccent: onColorOf(primary),
-      textPrimary: const Color(0xFF0B0B0F),
-      textSecondary: const Color(0xFF5C5C66),
-      textMuted: const Color(0xFF8E8E96),
+      gradientTop: Color.lerp(Colors.white, accent, 0.10)!,
+      gradientMid: Color.lerp(const Color(0xFFEAEFFA), primary, 0.14)!,
+      gradientBottom: Color.lerp(const Color(0xFFF8EEF5), accent, 0.16)!,
+      blobBlue: primary.withValues(alpha: 0.22),
+      blobPurple: Color.lerp(primary, accent, 0.5)!.withValues(alpha: 0.18),
+      blobPink: accent.withValues(alpha: 0.16),
+      accent: accentColor,
+      accentAlt: accentColor,
+      skin: primary,
+      skinAlt: accent,
+      accentTint: accentColor.withValues(alpha: 0.10),
+      onAccent: Colors.white,
+      textPrimary: const Color(0xFF1C1C1E),
+      textSecondary: const Color(0xFF636366),
+      textMuted: const Color(0xFFAEAEB2),
       separator: const Color(0xFF3C3C43).withValues(alpha: 0.12),
-      cardTop: const Color(0xFFFCFDFF),
-      cardBottom: const Color(0xFFF7F9FD),
-      cardBorder: Colors.white.withValues(alpha: 0.9),
-      cardShadowSoft: const Color(0xFF0B1020).withValues(alpha: 0.08),
-      cardShadowTight: const Color(0xFF0B1020).withValues(alpha: 0.04),
-      blurVeil: Colors.white.withValues(alpha: 0.72),
-      fieldFill: const Color(0xFF0B0B0F).withValues(alpha: 0.055),
-      chipFill: Colors.white.withValues(alpha: 0.55),
+      cardTop: Colors.white,
+      cardBottom: Colors.white,
+      cardBorder: const Color(0xFF3C3C43).withValues(alpha: 0.10),
+      cardShadowSoft: Colors.black.withValues(alpha: 0.05),
+      cardShadowTight: Colors.black.withValues(alpha: 0.03),
+      blurVeil: Colors.white.withValues(alpha: 0.85),
+      fieldFill: const Color(0xFFF2F2F7),
+      chipFill: const Color(0xFFF2F2F7),
       good: const Color(0xFF248A52),
       warn: const Color(0xFFB26A00),
       serious: const Color(0xFFC2571F),
       critical: const Color(0xFFD70015),
-      chatCanvas: canvas,
-      navRail: const Color(0xFFFCFDFF),
-      selectedRow: primary.withValues(alpha: 0.14),
-      hoverRow: Colors.white.withValues(alpha: 0.45),
+      chatCanvas: const Color(0xFFF5F5F7),
+      navRail: Colors.white,
+      selectedRow: const Color(0xFFF2F2F7),
+      hoverRow: const Color(0xFFF7F7F9),
       bubbleMine: primary,
-      bubbleTheirs: const Color(0xFFFCFDFF),
+      bubbleTheirs: Colors.white,
       onBubbleMine: onColorOf(primary),
     );
   }
 
   static GlassPalette dark(Color primary, Color accent) {
-    // 原版深色:深空底 + 蓝紫粉光晕 + 深灰蓝玻璃卡;主色提亮一档。
+    // 深色:深空底 + 皮肤光晕;accent 与图标固定蓝色。
+    const accentColor = Color(0xFF0A84FF);
     final lifted = Color.alphaBlend(
       Colors.white.withValues(alpha: 0.12),
       primary,
@@ -253,39 +262,41 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     return GlassPalette(
       brightness: Brightness.dark,
       canvas: const Color(0xFF08090D),
-      gradientTop: const Color(0xFF0B0D14),
-      gradientMid: const Color(0xFF10131C),
-      gradientBottom: const Color(0xFF16121D),
-      blobBlue: const Color(0xFF5B8CFF).withValues(alpha: 0.22),
-      blobPurple: const Color(0xFF9B7BFF).withValues(alpha: 0.18),
-      blobPink: const Color(0xFFFF7BA8).withValues(alpha: 0.14),
-      accent: lifted,
-      accentAlt: accent,
-      accentTint: lifted.withValues(alpha: 0.18),
-      onAccent: onColorOf(lifted),
+      gradientTop: Color.lerp(const Color(0xFF0B0D14), primary, 0.10)!,
+      gradientMid: Color.lerp(const Color(0xFF10131C), primary, 0.14)!,
+      gradientBottom: Color.lerp(const Color(0xFF16121D), accent, 0.14)!,
+      blobBlue: primary.withValues(alpha: 0.20),
+      blobPurple: Color.lerp(primary, accent, 0.5)!.withValues(alpha: 0.16),
+      blobPink: accent.withValues(alpha: 0.13),
+      accent: accentColor,
+      accentAlt: accentColor,
+      skin: lifted,
+      skinAlt: accent,
+      accentTint: accentColor.withValues(alpha: 0.20),
+      onAccent: Colors.white,
       textPrimary: const Color(0xFFF5F5F7),
-      textSecondary: const Color(0xFFA6A6AF),
-      textMuted: const Color(0xFF7A7A85),
-      separator: Colors.white.withValues(alpha: 0.10),
-      cardTop: const Color(0xFF1C1F29),
-      cardBottom: const Color(0xFF151821),
+      textSecondary: const Color(0xFFAEAEB2),
+      textMuted: const Color(0xFF636366),
+      separator: Colors.white.withValues(alpha: 0.12),
+      cardTop: const Color(0xFF1C1C1E),
+      cardBottom: const Color(0xFF1C1C1E),
       cardBorder: Colors.white.withValues(alpha: 0.10),
       cardShadowSoft: Colors.black.withValues(alpha: 0.36),
       cardShadowTight: Colors.black.withValues(alpha: 0.22),
-      blurVeil: const Color(0xFF12141C).withValues(alpha: 0.62),
-      fieldFill: Colors.white.withValues(alpha: 0.07),
-      chipFill: Colors.white.withValues(alpha: 0.06),
+      blurVeil: const Color(0xFF1C1C1E).withValues(alpha: 0.85),
+      fieldFill: Colors.white.withValues(alpha: 0.08),
+      chipFill: Colors.white.withValues(alpha: 0.08),
       good: const Color(0xFF3DD68C),
       warn: const Color(0xFFFFB020),
       serious: const Color(0xFFFF8A4C),
       critical: const Color(0xFFFF453A),
-      chatCanvas: const Color(0xFF08090D),
-      navRail: const Color(0xFF151821),
-      selectedRow: lifted.withValues(alpha: 0.22),
+      chatCanvas: Colors.black,
+      navRail: const Color(0xFF1C1C1E),
+      selectedRow: Colors.white.withValues(alpha: 0.10),
       hoverRow: Colors.white.withValues(alpha: 0.06),
       bubbleMine: lifted,
-      bubbleTheirs: const Color(0xFF1C1F29),
-      onBubbleMine: onColorOf(lifted),
+      bubbleTheirs: const Color(0xFF1C1C1E),
+      onBubbleMine: Colors.white,
     );
   }
 
@@ -308,6 +319,8 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     Color? blobPink,
     Color? accent,
     Color? accentAlt,
+    Color? skin,
+    Color? skinAlt,
     Color? accentTint,
     Color? onAccent,
     Color? textPrimary,
@@ -345,6 +358,8 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       blobPink: blobPink ?? this.blobPink,
       accent: accent ?? this.accent,
       accentAlt: accentAlt ?? this.accentAlt,
+      skin: skin ?? this.skin,
+      skinAlt: skinAlt ?? this.skinAlt,
       accentTint: accentTint ?? this.accentTint,
       onAccent: onAccent ?? this.onAccent,
       textPrimary: textPrimary ?? this.textPrimary,
@@ -388,6 +403,8 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       blobPink: c(blobPink, other.blobPink),
       accent: c(accent, other.accent),
       accentAlt: c(accentAlt, other.accentAlt),
+      skin: c(skin, other.skin),
+      skinAlt: c(skinAlt, other.skinAlt),
       accentTint: c(accentTint, other.accentTint),
       onAccent: c(onAccent, other.onAccent),
       textPrimary: c(textPrimary, other.textPrimary),

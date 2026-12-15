@@ -9,7 +9,7 @@ import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('Windows 桌面文件夹计数和会话行同时显示 99 条未读', (tester) async {
+  testWidgets('Windows 桌面会话行显示 99 条未读', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -82,8 +82,9 @@ void main() {
           .where((badge) => badge.count == 99)
           .toList();
       expect(badges.length, 1, reason: '会话行未读蓝胶囊');
-      // 文件夹标签(全部/私聊)计数 + 会话行胶囊。
-      expect(find.text('99'), findsNWidgets(3));
+      // 文件夹标签已删,只剩会话行胶囊一处 99。
+      expect(find.text('99'), findsOneWidget);
+      expect(find.text('全部'), findsNothing);
       expect(sounds, 1);
     } finally {
       await tester.runAsync(() => center.stop());
