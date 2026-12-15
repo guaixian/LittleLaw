@@ -3,9 +3,9 @@ import 'package:littlelaw/assets_data.dart';
 import 'package:littlelaw/profile_setup.dart';
 
 void main() {
-  test('默认头像包:男/女各 4 张,可解码为 JPEG', () {
-    expect(avatarPack.where((c) => !c.female).length, 4);
-    expect(avatarPack.where((c) => c.female).length, 4);
+  test('默认头像包:男/女各 2 张,可解码为 JPEG', () {
+    expect(avatarPack.where((c) => !c.female).length, 2);
+    expect(avatarPack.where((c) => c.female).length, 2);
     for (final c in avatarPack) {
       final bytes = BuiltinAssets.bytesOf(c.b64);
       expect(bytes.length, greaterThan(10000), reason: c.id);
