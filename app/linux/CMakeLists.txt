@@ -55,6 +55,20 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 
 # Application build; see runner/CMakeLists.txt.
+# app icon 二进制以 base64 文本入库(tool/icon_assets),configure 时解码还原。
+include("${CMAKE_CURRENT_SOURCE_DIR}/flutter/ephemeral/generated_config.cmake")
+execute_process(
+  COMMAND "${FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tool/decode_icons.dart"
+  RESULT_VARIABLE DECODE_ICONS_RESULT
+  OUTPUT_VARIABLE DECODE_ICONS_OUTPUT
+  ERROR_VARIABLE DECODE_ICONS_ERROR
+)
+if(NOT DECODE_ICONS_RESULT EQUAL 0)
+  message(FATAL_ERROR "decode_icons failed: ${DECODE_ICONS_ERROR}")
+endif()
+message(STATUS "${DECODE_ICONS_OUTPUT}")
+
 add_subdirectory("runner")
 
 # Run the Flutter tool portions of the build. This must not be removed.

@@ -78,3 +78,21 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// app icon 二进制以 base64 文本入库(tool/icon_assets),构建前解码还原。
+val decodeAppIcons = tasks.register<Exec>("decodeAppIcons") {
+    val localProps = Properties()
+    val localPropsFile = File(rootDir, "local.properties")
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { localProps.load(it) }
+    }
+    val flutterSdk = localProps.getProperty("flutter.sdk")
+    val dartExe = if (flutterSdk != null) {
+        val exe = if (System.getProperty("os.name").lowercase().contains("windows")) "dart.exe" else "dart"
+        File(flutterSdk, "bin/cache/dart-sdk/bin/$exe").absolutePath
+    } else {
+        "dart"
+    }
+    commandLine(dartExe, File(projectDir, "../../tool/decode_icons.dart").absolutePath)
+}
+tasks.named("preBuild") { dependsOn(decodeAppIcons) }
