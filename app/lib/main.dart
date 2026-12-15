@@ -20,6 +20,8 @@ import 'call.dart';
 import 'call_page.dart';
 import 'chat_page.dart';
 import 'device_info.dart';
+import 'feature_pages.dart';
+import 'feature_store.dart';
 import 'globals.dart';
 import 'group_create_page.dart';
 import 'hotspot_page.dart';
@@ -42,6 +44,7 @@ import 'toast.dart';
 import 'updater.dart';
 import 'webrtc_link.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 命令行参数(便于同机多实例测试):
 ///   littlelaw.exe --data-dir C:\tmp\ll2 --name 测试机2
@@ -61,9 +64,45 @@ Future<void> main(List<String> args) async {
   await themeController.load();
   await glassEffects.load(); // 性能模式偏好
   await ProfilePrefs.load();
-  await Pins.load(); // 个性签名/聊天壁纸
+  await Pins.load();
+  await FeatureStore.load(); // 个性签名/聊天壁纸
   await L10n.load(); // 语言设置(跟随系统/中文/English)
   runApp(const LittleLawApp());
+}
+
+Timer? _scheduledTimer;
+
+/// 定时发送执行器:每 20 秒检查到期项并发出(应用存活期间)。
+void _startScheduledRunner(LittleLawEngine engine) {
+  _scheduledTimer?.cancel();
+  _scheduledTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final due = FeatureStore.scheduled.value
+        .where((e) => e.atMs <= now)
+        .toList();
+    if (due.isEmpty) return;
+    final rest = FeatureStore.scheduled.value
+        .where((e) => e.atMs > now)
+        .toList();
+    await FeatureStore.saveScheduled(rest);
+    for (final item in due) {
+      try {
+        if (item.isGroup) {
+          await engine.sendGroupText(
+            item.convKey,
+            item.text,
+            entities: item.entities,
+          );
+        } else {
+          await engine.sendText(
+            item.convKey,
+            item.text,
+            entities: item.entities,
+          );
+        }
+      } catch (_) {}
+    }
+  });
 }
 
 class LittleLawApp extends StatelessWidget {
@@ -404,7 +443,7 @@ class _BootPageState extends State<BootPage> {
                             ),
                           ],
                         ),
-                        child: Icon(
+                        child: AppGlyph(
                           Icons.shield_outlined,
                           size: 46,
                           color: p.onAccent,
@@ -655,7 +694,10 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     final engine = _engine;
-    if (engine != null) messageNotifications.start(engine);
+    if (engine != null) {
+      messageNotifications.start(engine);
+      _startScheduledRunner(engine);
+    }
     // 对端发起的解绑由全局外壳只提示一次；ChatPage/AdaptiveHomeShell
     // 各自负责关闭路由或右栏，本机主动解绑仍由确认按钮反馈。
     _peerRemovedSub = _engine?.events.listen((event) {
@@ -768,8 +810,8 @@ class _HomeShellState extends State<HomeShell> {
       valueListenable: unreadCount,
       builder: (context, unread, _) {
         final items = mainNavItems(unread);
-        // Telegram 顺序(联系人/发现/聊天/设置)与页面下标的映射。
-        const navOrder = [2, 1, 0, 3];
+        // 导航顺序(首页/发现/联系人/设置)与页面下标一致。
+        const navOrder = [0, 1, 2, 3];
         final navIndex = navOrder.indexOf(_index);
         void onNav(int i) => setState(() => _index = navOrder[i]);
 
@@ -848,18 +890,18 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-/// 主导航(Telegram 顺序):联系人、发现、聊天、设置。未读只在聊天。
-/// 页面下标映射见 _mobileScaffold 的 navOrder。
+/// 主导航:首页(个人卡+快捷宫格+最近会话)、发现、联系人、设置。
+/// 未读只在首页。页面下标与导航顺序一致。
 List<GlassNavItem> mainNavItems(int unread) => [
   GlassNavItem(
-    icon: Icons.person_outline_rounded,
-    label: L10n.t('nav.contacts'),
+    icon: Icons.home_outlined,
+    label: L10n.t('nav.home'),
+    count: unread,
   ),
   GlassNavItem(icon: Icons.explore_outlined, label: L10n.t('nav.discovery')),
   GlassNavItem(
-    icon: Icons.chat_bubble_outline_rounded,
-    label: L10n.t('nav.chats'),
-    count: unread,
+    icon: Icons.person_outline_rounded,
+    label: L10n.t('nav.contacts'),
   ),
   GlassNavItem(icon: Icons.settings_outlined, label: L10n.t('nav.settings')),
 ];
@@ -1180,13 +1222,15 @@ class _DevicesPageState extends State<DevicesPage> {
                   width: 40,
                   height: 40,
                   decoration: BoxDecoration(
-                    color: p.isDark ? p.cardTop : Colors.white,
+                    color: p.isDark
+                        ? p.cardTop
+                        : Colors.white.withValues(alpha: 0.72),
                     shape: BoxShape.circle,
                     border: Border.all(color: p.cardBorder, width: 0.8),
                   ),
                   child: Tooltip(
                     message: L10n.t('contacts.add'),
-                    child: Icon(
+                    child: AppGlyph(
                       Icons.add_rounded,
                       size: 22,
                       color: p.textPrimary,
@@ -1213,7 +1257,7 @@ class _DevicesPageState extends State<DevicesPage> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.search_rounded, size: 18, color: p.textMuted),
+                    AppGlyph(Icons.search_rounded, size: 18, color: p.textMuted),
                     const SizedBox(width: 6),
                     Text(
                       L10n.t('common.search'),
@@ -1245,7 +1289,7 @@ class _DevicesPageState extends State<DevicesPage> {
               backgroundColor: p.accentTint,
               backgroundImage: avatar,
               child: avatar == null
-                  ? Icon(
+                  ? AppGlyph(
                       isPhone ? Icons.smartphone : Icons.computer_outlined,
                       color: p.accent,
                       size: 20,
@@ -1340,7 +1384,7 @@ class _DevicesPageState extends State<DevicesPage> {
         backgroundColor: p.accentTint,
         backgroundImage: avatar,
         child: avatar == null
-            ? Icon(Icons.groups_outlined, color: p.accent, size: 20)
+            ? AppGlyph(Icons.groups_outlined, color: p.accent, size: 20)
             : null,
       ),
       title: group.name,
@@ -1399,7 +1443,7 @@ class _DevicesPageState extends State<DevicesPage> {
       leading: CircleAvatar(
         radius: 21,
         backgroundColor: p.accentTint,
-        child: Icon(
+        child: AppGlyph(
           isPhone ? Icons.smartphone : Icons.computer_outlined,
           color: p.accent,
           size: 20,
@@ -1586,7 +1630,7 @@ class ConnectPage extends StatelessWidget {
                       color: item.color.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: Icon(item.icon, color: item.color, size: 24),
+                    child: AppGlyph(item.icon, color: item.color, size: 24),
                   ),
                   const SizedBox(width: GlassSpace.lg),
                   Expanded(
@@ -1599,7 +1643,7 @@ class ConnectPage extends StatelessWidget {
                       ],
                     ),
                   ),
-                  Icon(
+                  AppGlyph(
                     Icons.chevron_right_rounded,
                     size: 20,
                     color: p.textMuted,
@@ -1619,7 +1663,7 @@ class ConnectPage extends StatelessWidget {
               shadow: false,
               child: Row(
                 children: [
-                  Icon(Icons.lock_outline_rounded, size: 20, color: p.accent),
+                  AppGlyph(Icons.lock_outline_rounded, size: 20, color: p.accent),
                   const SizedBox(width: GlassSpace.md),
                   Expanded(
                     child: Text(
@@ -1659,7 +1703,9 @@ class _ConnectItem {
 // ---------------------------------------------------------------------------
 
 class ProfilePage extends StatefulWidget {
-  const ProfilePage({super.key, this.embedded = false});
+  const ProfilePage({super.key, this.embedded = false, this.engine});
+
+  final LittleLawEngine? engine;
 
   /// 桌面三栏外壳内嵌时为 true:抑制 GlassPageTitle 大标题
   /// (外壳已有语境),身份卡保留为唯一身份展示。移动端默认
@@ -1846,7 +1892,7 @@ class _ProfilePageState extends State<ProfilePage> {
 
   @override
   Widget build(BuildContext context) {
-    final engine = _engine!;
+    final engine = widget.engine ?? _engine!;
     final p = GlassPalette.of(context);
     final m = GlassShellScope.of(context);
     // 建立对"降低特效"开关的依赖:切换后本页(含 Switch)立即重建,
@@ -1873,6 +1919,14 @@ class _ProfilePageState extends State<ProfilePage> {
           const SectionHeader('个人资料'),
           GlassGroup(
             children: [
+              GlassRow(
+                icon: Icons.photo_camera_outlined,
+                iconColor: const Color(0xFF0A84FF),
+                title: '设置头像',
+                subtitle: '从相册/文件选择图片并裁剪',
+                chevron: true,
+                onTap: _avatarBusy ? null : () => _pickAvatarFile(engine),
+              ),
               GlassRow(
                 icon: Icons.face_retouching_natural_outlined,
                 iconColor: const Color(0xFFFF3B30),
@@ -1978,6 +2032,142 @@ class _ProfilePageState extends State<ProfilePage> {
               ),
             ],
           ),
+          const SectionHeader('设备与通知'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.devices_other,
+                iconColor: const Color(0xFF0EBB9C),
+                title: '设备中心',
+                subtitle: '在线状态 · 安全码 · 解除配对',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => DeviceCenterPage(engine: engine),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.notifications_outlined,
+                iconColor: const Color(0xFFFF2D78),
+                title: '通知与免打扰',
+                subtitle: '本地通知 · 定时免打扰 · 会话静音',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) =>
+                        NotificationSettingsPage(engine: engine),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SectionHeader('数据与存储'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.folder_outlined,
+                iconColor: const Color(0xFFF5A623),
+                title: '文件中心',
+                subtitle: '传输任务 · 已收文件 · 存储清理',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => FileCenterPage(engine: engine),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.bookmark_border,
+                iconColor: const Color(0xFFFF9500),
+                title: '收藏',
+                subtitle: '稍后看的消息',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => FavoritesPage(engine: engine),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.content_paste_rounded,
+                iconColor: const Color(0xFF5AC8FA),
+                title: '剪贴板历史',
+                subtitle: '同步与复制过的文本',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const ClipboardHistoryPage(),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.folder_copy_outlined,
+                iconColor: const Color(0xFF5C7CFA),
+                title: '聊天文件夹',
+                subtitle: '自定义会话分组',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => FolderManagePage(engine: engine),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.cloud_upload_outlined,
+                iconColor: const Color(0xFF2AABEE),
+                title: '备份到文件 / NAS',
+                subtitle: '口令加密备份目标目录',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => BackupNasPage(engine: engine),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.swap_horiz_rounded,
+                iconColor: const Color(0xFF9B5DE5),
+                title: '换机迁移',
+                subtitle: '身份与记录搬到新设备',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => MigrationWizardPage(engine: engine),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SectionHeader('高级'),
+          GlassGroup(
+            children: [
+              GlassRow(
+                icon: Icons.api_outlined,
+                iconColor: const Color(0xFF0EBB9C),
+                title: '本地 API / 机器人',
+                subtitle: '开关与 Token(预留)',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const LocalApiSettingsPage(),
+                  ),
+                ),
+              ),
+              GlassRow(
+                icon: Icons.inbox_outlined,
+                iconColor: const Color(0xFF5C7CFA),
+                title: '桌面常驻',
+                subtitle: '托盘 · 关窗不断线 · 开机自启',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const DesktopDaemonSettingsPage(),
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SectionHeader('关于'),
           GlassGroup(
             children: [
@@ -2020,6 +2210,24 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  /// 设置头像:相册/文件选图 + 裁剪(身份卡点头像与「设置头像」
+  /// 行共用)。裁剪返回 512×512 原图;同步档(≤96KB)在设置时
+  /// 生成,原图保留本机显示。
+  Future<void> _pickAvatarFile(LittleLawEngine engine) async {
+    setState(() => _avatarBusy = true);
+    try {
+      final original = await Avatars.pickAndCropped(context);
+      if (original != null) {
+        final syncBytes = await Avatars.encodeCapped(original);
+        Avatars.invalidate();
+        await engine.setMyAvatar(original, syncBytes: syncBytes);
+        if (mounted) setState(() {});
+      }
+    } finally {
+      if (mounted) setState(() => _avatarBusy = false);
+    }
+  }
+
   Widget _identityCard(LittleLawEngine engine) {
     final p = GlassPalette.of(context);
     final avatar = Avatars.imageOf(engine);
@@ -2042,54 +2250,57 @@ class _ProfilePageState extends State<ProfilePage> {
           Row(
             children: [
               GestureDetector(
-                onTap: _avatarBusy
-                    ? null
-                    : () async {
-                        setState(() => _avatarBusy = true);
-                        try {
-                          // 裁剪返回 512×512 原图;同步档(≤96KB)在设置时
-                          // 生成,原图保留本机显示。
-                          final original = await Avatars.pickAndCropped(
-                            context,
-                          );
-                          if (original != null) {
-                            final syncBytes = await Avatars.encodeCapped(
-                              original,
-                            );
-                            Avatars.invalidate();
-                            await engine.setMyAvatar(
-                              original,
-                              syncBytes: syncBytes,
-                            );
-                            if (mounted) setState(() {});
-                          }
-                        } finally {
-                          if (mounted) setState(() => _avatarBusy = false);
-                        }
-                      },
+                onTap: _avatarBusy ? null : () => _pickAvatarFile(engine),
                 onLongPress: () => _confirmRemoveAvatar(engine),
-                child: Container(
-                  width: 62,
-                  height: 62,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: p.accent,
-                    border: Border.all(color: p.cardBorder, width: 2),
-                    image: avatar != null
-                        ? DecorationImage(image: avatar, fit: BoxFit.cover)
-                        : null,
-                  ),
-                  child: _avatarBusy
-                      ? Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : (avatar == null
-                            ? Icon(Icons.person, color: Colors.white, size: 30)
-                            : null),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Container(
+                      width: 62,
+                      height: 62,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: p.accent,
+                        border: Border.all(color: p.cardBorder, width: 2),
+                        image: avatar != null
+                            ? DecorationImage(image: avatar, fit: BoxFit.cover)
+                            : null,
+                      ),
+                      child: _avatarBusy
+                          ? Padding(
+                              padding: const EdgeInsets.all(16),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : (avatar == null
+                                ? AppGlyph(
+                                    Icons.person,
+                                    color: Colors.white,
+                                    size: 30,
+                                  )
+                                : null),
+                    ),
+                    Positioned(
+                      right: -2,
+                      bottom: -2,
+                      child: Container(
+                        width: 22,
+                        height: 22,
+                        decoration: BoxDecoration(
+                          color: p.accent,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: p.cardTop, width: 2),
+                        ),
+                        child: const AppGlyph(
+                          Icons.photo_camera,
+                          size: 12,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: GlassSpace.md),
@@ -2168,7 +2379,7 @@ class _ProfilePageState extends State<ProfilePage> {
             await Clipboard.setData(ClipboardData(text: value));
             showToast('已复制$label', type: ToastType.success);
           },
-          child: Icon(Icons.copy_rounded, size: 14, color: p.textMuted),
+          child: AppGlyph(Icons.copy_rounded, size: 14, color: p.textMuted),
         ),
       ],
     );
@@ -2296,7 +2507,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               ),
                             ),
                             child: themeController.skin.id == s.id
-                                ? const Icon(
+                                ? const AppGlyph(
                                     Icons.check,
                                     color: Colors.white,
                                     size: 22,
@@ -2393,7 +2604,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 GlassRow(
                   title: e.$2,
                   trailing: L10n.code == e.$1
-                      ? Icon(Icons.check_rounded, color: p.accent, size: 20)
+                      ? AppGlyph(Icons.check_rounded, color: p.accent, size: 20)
                       : null,
                   padding: const EdgeInsets.symmetric(
                     horizontal: GlassSpace.sm,

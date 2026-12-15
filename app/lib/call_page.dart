@@ -6,6 +6,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'call.dart';
 import 'globals.dart';
 import 'theme/glass_tokens.dart';
+import 'widgets/app_icon.dart';
 
 /// 通话页:远程画面全屏 + 本地画中画 + 控制条;
 /// 来电状态显示接听/拒绝;结束自动返回。
@@ -190,7 +191,7 @@ class _CallPageState extends State<CallPage> {
                         children: [
                           CircleAvatar(
                             backgroundColor: p.accent,
-                            child: Icon(
+                            child: AppGlyph(
                               m.isVideo ? Icons.videocam : Icons.call,
                               color: p.onAccent,
                               size: 20,
@@ -326,7 +327,7 @@ class _CallPageState extends State<CallPage> {
         child: SizedBox(
           width: 60,
           height: 60,
-          child: Icon(icon, color: Colors.white, size: 24),
+          child: AppGlyph(icon, color: Colors.white, size: 24),
         ),
       ),
     );

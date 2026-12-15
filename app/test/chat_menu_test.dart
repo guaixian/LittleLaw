@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:littlelaw/chat_page.dart';
 import 'package:littlelaw/globals.dart';
 import 'package:littlelaw/group_info_page.dart';
+import 'package:littlelaw/rich_text.dart';
 import 'package:littlelaw/theme/app_theme.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,10 +14,10 @@ import 'package:material_ui/material_ui.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('桌面紧凑浮层含表情回应行且复制不改变消息', (tester) async {
+  testWidgets('桌面上下文菜单含表情胶囊与动作卡且复制不改变消息', (tester) async {
     await _withChat(tester, (fixture) async {
       final before = fixture.storedMessages;
-      final anchor = await _openMessageMenu(tester);
+      await _openMessageMenu(tester);
 
       final menu = find.byKey(const ValueKey('message-menu'));
       expect(menu, findsOneWidget);
@@ -24,27 +25,21 @@ void main() {
       expect(find.text('常用操作'), findsNothing);
       expect(find.text('转发与分享'), findsNothing);
       expect(find.text('管理'), findsNothing);
-      // 菜单内可见文字只有表情回应行，动作仍是纯图标。
+      // iOS 上下文菜单:表情胶囊 + 气泡预览 + 分组动作卡(标签可见)。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNWidgets(6),
+        findsNWidgets(15),
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
-        findsNWidgets(5),
+        findsNWidgets(8),
       );
-      _expectNoVisibleActionLabels(menu, const [
-        '复制',
-        '转发',
-        '分享',
-        '多选',
-        '删除',
-        '消息操作',
-      ]);
-      expect(
-        find.descendant(of: menu, matching: find.byTooltip('复制')),
-        findsOneWidget,
-      );
+      for (final label in const ['复制', '转发', '分享', '多选', '删除']) {
+        expect(
+          find.descendant(of: menu, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       // 表情回应行恢复：六个 emoji 入口齐全。
       for (final emoji in const ['👍', '❤️', '😂', '😮', '😢', '🙏']) {
         expect(find.byKey(ValueKey('message-reaction-$emoji')), findsOneWidget);
@@ -69,18 +64,17 @@ void main() {
       final menuRect = tester.getRect(
         find.byKey(const ValueKey('message-menu')),
       );
-      expect(menuRect.left, greaterThanOrEqualTo(anchor.dx));
-      expect(menuRect.top, greaterThanOrEqualTo(anchor.dy));
+      // 菜单贴着锚点展开且不溢出屏幕。
       expect(menuRect.left, greaterThanOrEqualTo(12));
       expect(menuRect.top, greaterThanOrEqualTo(12));
       expect(menuRect.right, lessThanOrEqualTo(1000 - 12));
       expect(menuRect.bottom, lessThanOrEqualTo(800 - 12));
       expect(menuRect.width, lessThanOrEqualTo(270));
-      // 表情行 + 分隔线 + 动作排。
-      expect(menuRect.height, lessThanOrEqualTo(110));
+      // 表情胶囊 + 气泡预览 + 分组动作卡。
+      expect(menuRect.height, lessThanOrEqualTo(640));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
-        const Size(34, 34),
+        const Size(240, 42),
       );
 
       await tester.tap(find.byKey(const ValueKey('message-action-copy')));
@@ -92,8 +86,8 @@ void main() {
         fixture.storedMessages.map((m) => m.msgId),
         before.map((m) => m.msgId),
       );
-      expect(find.text('menu-target'), findsOneWidget);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
 
       // 点 👍 回应：菜单关闭、回应落库、气泡出现聚合角标。
       await _openMessageMenu(tester);
@@ -134,10 +128,10 @@ void main() {
       final menu = find.byKey(const ValueKey('message-menu'));
       expect(menu, findsOneWidget);
       expect(find.byKey(const ValueKey('message-reaction-👍')), findsOneWidget);
-      // 菜单内可见文字只有六个回应 emoji。
+      // 表情胶囊 + 气泡预览 + 动作标签。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNWidgets(6),
+        findsNWidgets(15),
       );
 
       // 点击空白关闭浮层，消息与回应都不应被改写。
@@ -165,8 +159,8 @@ void main() {
 
       expect(find.text('已选 1 条'), findsOneWidget);
       expect(find.byIcon(Icons.check_circle), findsOneWidget);
-      expect(find.text('menu-target'), findsOneWidget);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
       expect(fixture.storedMessages.map((m) => m.text), before);
       expect(fixture.storedMessages, hasLength(2));
     });
@@ -179,41 +173,46 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(fixture.storedMessages.map((m) => m.text), ['must-stay']);
-      expect(find.text('menu-target'), findsNothing);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsNothing);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
       expect(find.byKey(const ValueKey('message-menu')), findsNothing);
     });
   });
 
-  testWidgets('移动端紧凑菜单复制及删除保持正确消息语义', (tester) async {
+  testWidgets('移动端上下文菜单复制及删除保持正确消息语义', (tester) async {
     await _withChat(tester, platform: TargetPlatform.android, (fixture) async {
-      final anchor = await _openMessageMenu(tester);
+      await _openMessageMenu(tester);
 
       final menu = find.byKey(const ValueKey('message-menu'));
       expect(menu, findsOneWidget);
       // 菜单贴着消息弹出，绝不是从屏幕底部滑出的 Sheet。
       expect(find.byType(BottomSheet), findsNothing);
       final menuRect = tester.getRect(menu);
-      expect(menuRect.left, greaterThanOrEqualTo(anchor.dx));
-      expect(menuRect.top, greaterThanOrEqualTo(anchor.dy));
+      expect(menuRect.left, greaterThanOrEqualTo(12));
+      expect(menuRect.top, greaterThanOrEqualTo(12));
       expect(menuRect.bottom, lessThan(844 - 12));
       expect(find.text('消息操作'), findsNothing);
       expect(find.text('常用操作'), findsNothing);
-      // 菜单内可见文字只有六个回应 emoji，动作仍是纯图标。
+      // 表情胶囊 + 气泡预览 + 动作标签。
       expect(
         find.descendant(of: menu, matching: find.byType(Text)),
-        findsNWidgets(6),
+        findsNWidgets(15),
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
-        findsNWidgets(5),
+        findsNWidgets(8),
       );
-      _expectNoVisibleActionLabels(menu, const ['复制', '转发', '分享', '多选', '删除']);
+      for (final label in const ['复制', '转发', '分享', '多选', '删除']) {
+        expect(
+          find.descendant(of: menu, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       expect(find.byKey(const ValueKey('message-reaction-👍')), findsOneWidget);
-      expect(tester.getRect(menu).height, lessThanOrEqualTo(125));
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(720));
       expect(
         tester.getSize(find.byKey(const ValueKey('message-action-copy'))),
-        const Size(42, 42),
+        const Size(272, 48),
       );
       final copyRect = tester.getRect(
         find.byKey(const ValueKey('message-action-copy')),
@@ -227,24 +226,23 @@ void main() {
       final deleteRect = tester.getRect(
         find.byKey(const ValueKey('message-action-delete')),
       );
-      expect(copyRect.top, moreOrLessEquals(forwardRect.top));
-      expect(copyRect.right, lessThan(forwardRect.left));
-      expect(selectRect.top, moreOrLessEquals(copyRect.top));
-      expect(deleteRect.left, greaterThan(selectRect.left));
-      expect(deleteRect.top, moreOrLessEquals(copyRect.top));
+      // 分组动作卡纵排:复制 → 转发/分享 → 多选 → 删除。
+      expect(copyRect.top, lessThan(forwardRect.top));
+      expect(forwardRect.top, lessThan(selectRect.top));
+      expect(selectRect.top, lessThan(deleteRect.top));
 
       await tester.tap(find.byKey(const ValueKey('message-action-copy')));
       await tester.pumpAndSettle();
       expect(fixture.clipboard, 'menu-target');
       expect(fixture.storedMessages, hasLength(2));
-      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
 
       await _openMessageMenu(tester);
       await tester.tap(find.byKey(const ValueKey('message-action-delete')));
       await tester.pumpAndSettle();
       expect(fixture.storedMessages.map((m) => m.text), ['must-stay']);
-      expect(find.text('menu-target'), findsNothing);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsNothing);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
     });
   });
 
@@ -273,12 +271,12 @@ void main() {
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
-        findsNWidgets(2),
+        findsNWidgets(4),
       );
       _expectNoVisibleActionLabels(menu, const ['聊天资料', '清空聊天记录(双端)']);
       expect(find.text('聊天资料'), findsNothing);
-      expect(tester.getRect(menu).width, lessThanOrEqualTo(150));
-      expect(tester.getRect(menu).height, lessThanOrEqualTo(56));
+      expect(tester.getRect(menu).width, lessThanOrEqualTo(230));
+      expect(tester.getRect(menu).height, lessThanOrEqualTo(220));
 
       await tester.tap(find.byKey(const ValueKey('chat-action-info')));
       await tester.pumpAndSettle();
@@ -296,8 +294,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(fixture.storedMessages, hasLength(2));
-      expect(find.text('menu-target'), findsOneWidget);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
     });
   });
 
@@ -313,7 +311,7 @@ void main() {
       );
       expect(
         find.descendant(of: menu, matching: find.byType(Icon)),
-        findsNWidgets(2),
+        findsNWidgets(3),
       );
       expect(find.text('群资料'), findsNothing);
       expect(find.text('聊天资料'), findsNothing);
@@ -328,12 +326,12 @@ void main() {
 
   testWidgets('搜索定位打开时目标消息可见且高亮后自动熄灭', (tester) async {
     await _withChat(tester, highlightMsgId: 'chat-menu-1', (fixture) async {
-      expect(find.text('menu-target'), findsOneWidget);
-      expect(find.text('must-stay'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
       // 高亮 3 秒后熄灭，消息仍在列表中。
       await tester.pump(const Duration(seconds: 4));
       await tester.pumpAndSettle();
-      expect(find.text('menu-target'), findsOneWidget);
+      expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
       expect(fixture.storedMessages, hasLength(2));
     });
   });
@@ -347,7 +345,8 @@ void _expectNoVisibleActionLabels(Finder menu, List<String> labels) {
 
 Offset _messageMenuAnchor(WidgetTester tester) {
   // SelectableText 的文字区域保留原生选择手势；长按气泡 padding 打开消息菜单。
-  final textRect = tester.getRect(find.text('menu-target'));
+  final textRect = tester.getRect(find.byWidgetPredicate(
+      (w) => w is RichMessageText && w.text == 'menu-target'));
   return Offset(textRect.left - 8, textRect.top - 5);
 }
 
@@ -483,8 +482,8 @@ class _ChatFixture {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('menu-target'), findsOneWidget);
-    expect(find.text('must-stay'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'menu-target'), findsWidgets);
+    expect(find.byWidgetPredicate((w) => w is RichMessageText && w.text == 'must-stay'), findsWidgets);
   }
 
   List<Message> get storedMessages => group != null

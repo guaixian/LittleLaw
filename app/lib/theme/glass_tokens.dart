@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// ---------------------------------------------------------------------------
-/// Telegram 设计 token(克制实色 + 功能层玻璃)
+/// 原版液态玻璃设计 token(样式还原预览:原版配色/渐变/光晕 + 当前布局)
 ///
 /// 页面里禁止再写死颜色/字号/圆角:一律走 [GlassPalette]、[GlassText]、
 /// [GlassRadius]、[GlassSpace]。调色板通过 ThemeExtension 挂在 ThemeData 上,
@@ -12,16 +12,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// 圆角尺度。
 class GlassRadius {
   /// 内容卡/分组卡。
-  static const double card = 16;
+  static const double card = 24;
 
   /// 底部浮层(Sheet)。
-  static const double sheet = 20;
+  static const double sheet = 34;
 
   /// 输入框/搜索框。
   static const double field = 12;
 
   /// 行内图标底座。
-  static const double iconBase = 8;
+  static const double iconBase = 9;
 
   /// 胶囊(按钮/Chip/分段控件)。
   static const double pill = 999;
@@ -153,12 +153,12 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
 
   bool get isDark => brightness == Brightness.dark;
 
-  /// 极光底:冷调蓝紫青渐变,光晕团在 GlassBackground 里缓慢流动。
+  /// 原版底:蓝紫粉柔和渐变 + 三团光晕(GlassBackground)。
   LinearGradient get backgroundGradient => LinearGradient(
-    begin: Alignment.topLeft,
-    end: Alignment.bottomRight,
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
     colors: [gradientTop, gradientMid, gradientBottom],
-    stops: const [0, 0.55, 1],
+    stops: const [0.0, 0.55, 1.0],
   );
 
   /// 主操作/我方气泡:皮肤双色渐变(精修版,非高饱和塑料渐变)。
@@ -168,8 +168,8 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     colors: [accent, accentAlt],
   );
 
-  /// 辉光已退役(Telegram 克制风):退化为强调色实色,旧调用点无感。
-  LinearGradient get glowGradient => LinearGradient(colors: [accent, accent]);
+  /// 辉光退化为皮肤渐变(原版无彩虹辉光)。
+  LinearGradient get glowGradient => accentGradient;
 
   /// 个人卡/身份区:深空极光渐变(皮肤色压暗 + 紫青辉光),白字可读,
   /// 替代旧版高饱和实色渐变块。
@@ -203,88 +203,89 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
       : const Color(0xFF2E2A28);
 
   static GlassPalette light(Color primary, Color accent) {
-    // Telegram 浅色:白底 + 浅灰分组底,强调蓝;无渐变背景、无光晕。
+    // 原版浅色(v2.6.16 前):蓝紫粉渐变底 + 光晕 + 近白玻璃卡。
+    const canvas = Color(0xFFF4F5FA);
     return GlassPalette(
       brightness: Brightness.light,
-      canvas: const Color(0xFFF2F2F7),
-      gradientTop: const Color(0xFFF2F2F7),
-      gradientMid: const Color(0xFFF2F2F7),
-      gradientBottom: const Color(0xFFF2F2F7),
-      blobBlue: Colors.transparent,
-      blobPurple: Colors.transparent,
-      blobPink: Colors.transparent,
+      canvas: canvas,
+      gradientTop: const Color(0xFFFCFCFE),
+      gradientMid: const Color(0xFFEAEFFA),
+      gradientBottom: const Color(0xFFF8EEF5),
+      blobBlue: const Color(0xFF7FA6F0).withValues(alpha: 0.24),
+      blobPurple: const Color(0xFFB58AE8).withValues(alpha: 0.20),
+      blobPink: const Color(0xFFF5A8C0).withValues(alpha: 0.16),
       accent: primary,
       accentAlt: accent,
       accentTint: primary.withValues(alpha: 0.12),
-      onAccent: Colors.white,
-      textPrimary: const Color(0xFF000000),
-      textSecondary: const Color(0xFF707579),
-      textMuted: const Color(0xFF8E8E93),
-      separator: const Color(0xFF3C3C43).withValues(alpha: 0.14),
-      cardTop: Colors.white,
-      cardBottom: Colors.white,
-      cardBorder: const Color(0xFF3C3C43).withValues(alpha: 0.08),
-      cardShadowSoft: Colors.black.withValues(alpha: 0.05),
-      cardShadowTight: Colors.black.withValues(alpha: 0.04),
+      onAccent: onColorOf(primary),
+      textPrimary: const Color(0xFF0B0B0F),
+      textSecondary: const Color(0xFF5C5C66),
+      textMuted: const Color(0xFF8E8E96),
+      separator: const Color(0xFF3C3C43).withValues(alpha: 0.12),
+      cardTop: const Color(0xFFFCFDFF),
+      cardBottom: const Color(0xFFF7F9FD),
+      cardBorder: Colors.white.withValues(alpha: 0.9),
+      cardShadowSoft: const Color(0xFF0B1020).withValues(alpha: 0.08),
+      cardShadowTight: const Color(0xFF0B1020).withValues(alpha: 0.04),
       blurVeil: Colors.white.withValues(alpha: 0.72),
-      fieldFill: const Color(0xFFE9E9EB),
-      chipFill: const Color(0xFFE9E9EB),
-      good: const Color(0xFF0ACF83),
-      warn: const Color(0xFFFF9500),
-      serious: const Color(0xFFFF6B35),
-      critical: const Color(0xFFFF3B30),
-      chatCanvas: const Color(0xFFDCE8D5),
-      navRail: Colors.white,
-      selectedRow: const Color(0xFFE9E9EB),
-      hoverRow: const Color(0xFFF2F2F7),
-      bubbleMine: const Color(0xFFEFFDDE),
-      bubbleTheirs: Colors.white,
-      onBubbleMine: const Color(0xFF000000),
+      fieldFill: const Color(0xFF0B0B0F).withValues(alpha: 0.055),
+      chipFill: Colors.white.withValues(alpha: 0.55),
+      good: const Color(0xFF248A52),
+      warn: const Color(0xFFB26A00),
+      serious: const Color(0xFFC2571F),
+      critical: const Color(0xFFD70015),
+      chatCanvas: canvas,
+      navRail: const Color(0xFFFCFDFF),
+      selectedRow: primary.withValues(alpha: 0.14),
+      hoverRow: Colors.white.withValues(alpha: 0.45),
+      bubbleMine: primary,
+      bubbleTheirs: const Color(0xFFFCFDFF),
+      onBubbleMine: onColorOf(primary),
     );
   }
 
   static GlassPalette dark(Color primary, Color accent) {
-    // Telegram 经典深色:深蓝灰底 #0E1621 + 面板 #17212B。
+    // 原版深色:深空底 + 蓝紫粉光晕 + 深灰蓝玻璃卡;主色提亮一档。
     final lifted = Color.alphaBlend(
-      Colors.white.withValues(alpha: 0.10),
+      Colors.white.withValues(alpha: 0.12),
       primary,
     );
     return GlassPalette(
       brightness: Brightness.dark,
-      canvas: const Color(0xFF0E1621),
-      gradientTop: const Color(0xFF0E1621),
-      gradientMid: const Color(0xFF0E1621),
-      gradientBottom: const Color(0xFF0E1621),
-      blobBlue: Colors.transparent,
-      blobPurple: Colors.transparent,
-      blobPink: Colors.transparent,
+      canvas: const Color(0xFF08090D),
+      gradientTop: const Color(0xFF0B0D14),
+      gradientMid: const Color(0xFF10131C),
+      gradientBottom: const Color(0xFF16121D),
+      blobBlue: const Color(0xFF5B8CFF).withValues(alpha: 0.22),
+      blobPurple: const Color(0xFF9B7BFF).withValues(alpha: 0.18),
+      blobPink: const Color(0xFFFF7BA8).withValues(alpha: 0.14),
       accent: lifted,
       accentAlt: accent,
-      accentTint: lifted.withValues(alpha: 0.22),
-      onAccent: Colors.white,
-      textPrimary: const Color(0xFFFFFFFF),
-      textSecondary: const Color(0xFF708499),
-      textMuted: const Color(0xFF5D6D7E),
-      separator: Colors.black.withValues(alpha: 0.35),
-      cardTop: const Color(0xFF17212B),
-      cardBottom: const Color(0xFF17212B),
-      cardBorder: Colors.black.withValues(alpha: 0.25),
-      cardShadowSoft: Colors.black.withValues(alpha: 0.30),
-      cardShadowTight: Colors.black.withValues(alpha: 0.20),
-      blurVeil: const Color(0xFF17212B).withValues(alpha: 0.78),
-      fieldFill: const Color(0xFF242F3D),
-      chipFill: const Color(0xFF242F3D),
-      good: const Color(0xFF0ACF83),
-      warn: const Color(0xFFFF9F0A),
-      serious: const Color(0xFFFF7A45),
+      accentTint: lifted.withValues(alpha: 0.18),
+      onAccent: onColorOf(lifted),
+      textPrimary: const Color(0xFFF5F5F7),
+      textSecondary: const Color(0xFFA6A6AF),
+      textMuted: const Color(0xFF7A7A85),
+      separator: Colors.white.withValues(alpha: 0.10),
+      cardTop: const Color(0xFF1C1F29),
+      cardBottom: const Color(0xFF151821),
+      cardBorder: Colors.white.withValues(alpha: 0.10),
+      cardShadowSoft: Colors.black.withValues(alpha: 0.36),
+      cardShadowTight: Colors.black.withValues(alpha: 0.22),
+      blurVeil: const Color(0xFF12141C).withValues(alpha: 0.62),
+      fieldFill: Colors.white.withValues(alpha: 0.07),
+      chipFill: Colors.white.withValues(alpha: 0.06),
+      good: const Color(0xFF3DD68C),
+      warn: const Color(0xFFFFB020),
+      serious: const Color(0xFFFF8A4C),
       critical: const Color(0xFFFF453A),
-      chatCanvas: const Color(0xFF0E1621),
-      navRail: const Color(0xFF17212B),
-      selectedRow: const Color(0xFF2B5278),
-      hoverRow: const Color(0xFF202B36),
-      bubbleMine: const Color(0xFF2B5278),
-      bubbleTheirs: const Color(0xFF182533),
-      onBubbleMine: Colors.white,
+      chatCanvas: const Color(0xFF08090D),
+      navRail: const Color(0xFF151821),
+      selectedRow: lifted.withValues(alpha: 0.22),
+      hoverRow: Colors.white.withValues(alpha: 0.06),
+      bubbleMine: lifted,
+      bubbleTheirs: const Color(0xFF1C1F29),
+      onBubbleMine: onColorOf(lifted),
     );
   }
 
@@ -292,7 +293,7 @@ class GlassPalette extends ThemeExtension<GlassPalette> {
     final p = Theme.of(context).extension<GlassPalette>();
     if (p != null) return p;
     // 极端兜底(脱离 Theme 的预览/测试):默认浅色。
-    return light(const Color(0xFF0A7CFF), const Color(0xFF0A7CFF));
+    return light(const Color(0xFF0EBB9C), const Color(0xFF5EE7C8));
   }
 
   @override
@@ -422,25 +423,25 @@ class GlassText {
 
   static TextStyle largeTitle(GlassPalette p) => TextStyle(
     fontSize: 34,
-    height: 1.12,
-    fontWeight: FontWeight.w700,
-    letterSpacing: -0.6,
-    color: p.textPrimary,
-  );
-
-  static TextStyle title1(GlassPalette p) => TextStyle(
-    fontSize: 29,
     height: 1.16,
-    fontWeight: FontWeight.w800,
+    fontWeight: FontWeight.w700,
     letterSpacing: -0.9,
     color: p.textPrimary,
   );
 
-  static TextStyle title2(GlassPalette p) => TextStyle(
-    fontSize: 23,
+  static TextStyle title1(GlassPalette p) => TextStyle(
+    fontSize: 28,
     height: 1.2,
-    fontWeight: FontWeight.w800,
-    letterSpacing: -0.6,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.7,
+    color: p.textPrimary,
+  );
+
+  static TextStyle title2(GlassPalette p) => TextStyle(
+    fontSize: 22,
+    height: 1.24,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.5,
     color: p.textPrimary,
   );
 
@@ -455,8 +456,8 @@ class GlassText {
   static TextStyle headline(GlassPalette p) => TextStyle(
     fontSize: 17,
     height: 1.29,
-    fontWeight: FontWeight.w700,
-    letterSpacing: -0.35,
+    fontWeight: FontWeight.w600,
+    letterSpacing: -0.3,
     color: p.textPrimary,
   );
 
@@ -504,10 +505,10 @@ class GlassText {
   );
 
   static TextStyle sectionHeader(GlassPalette p) => TextStyle(
-    fontSize: 12,
+    fontSize: 13,
     height: 1.3,
-    fontWeight: FontWeight.w700,
-    letterSpacing: 1.4,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.4,
     color: p.textMuted,
   );
 

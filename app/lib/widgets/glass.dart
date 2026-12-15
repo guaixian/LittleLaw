@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart';
 
 import '../theme/glass_tokens.dart';
+import 'app_icon.dart';
 
 /// ---------------------------------------------------------------------------
 /// 液态玻璃组件库
@@ -35,9 +36,58 @@ class GlassBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    Widget bg = ColoredBox(color: color ?? p.canvas, child: child);
+    // 原版背景:蓝紫粉渐变 + 三团柔光(左上蓝/右中紫/左下粉)。
+    // [color] 仅作兼容保留,不再压成实色。
+    Widget bg = DecoratedBox(
+      decoration: BoxDecoration(gradient: p.backgroundGradient),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: -140,
+            top: -120,
+            child: _Blob(color: p.blobBlue, size: 460),
+          ),
+          Positioned(
+            right: -160,
+            top: 180,
+            child: _Blob(color: p.blobPurple, size: 520),
+          ),
+          Positioned(
+            left: -80,
+            bottom: -160,
+            child: _Blob(color: p.blobPink, size: 420),
+          ),
+          ?child,
+        ],
+      ),
+    );
     if (repaint) bg = RepaintBoundary(child: bg);
     return bg;
+  }
+}
+
+class _Blob extends StatelessWidget {
+  const _Blob({required this.color, required this.size});
+
+  final Color color;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(
+            colors: [color, color.withValues(alpha: 0)],
+            stops: const [0.0, 1.0],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -388,27 +438,18 @@ class GlassRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     final fg = danger ? p.critical : p.textPrimary;
-    final iconFg = danger ? p.critical : (iconColor ?? p.textSecondary);
     final content = Row(
       children: [
         if (leading != null) ...[
           leading!,
           const SizedBox(width: GlassSpace.md),
         ] else if (icon != null) ...[
-          Container(
-            width: 30,
-            height: 30,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              // Telegram 设置页:彩色方块 + 白图标;未指定颜色时灰底。
-              color: iconColor ?? p.chipFill,
-              borderRadius: BorderRadius.circular(GlassRadius.iconBase),
-            ),
-            child: Icon(
-              icon,
-              size: 18,
-              color: iconColor != null ? Colors.white : iconFg,
-            ),
+          // 液态玻璃瓷砖:彩色玻璃底 + 白字形;未指定颜色走皮肤 accent,
+          // danger 走红色玻璃。
+          AppIconTile(
+            icon!,
+            size: AppIconSize.small + 2,
+            color: danger ? p.critical : iconColor,
           ),
           const SizedBox(width: GlassSpace.md),
         ],
@@ -445,7 +486,7 @@ class GlassRow extends StatelessWidget {
         ],
         if (chevron) ...[
           const SizedBox(width: GlassSpace.xs),
-          Icon(Icons.chevron_right_rounded, size: 20, color: p.textMuted),
+          AppGlyph(Icons.chevron_right_rounded, size: 20, color: p.textMuted),
         ],
       ],
     );
@@ -565,7 +606,7 @@ class _GlassChipState extends State<GlassChip> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (widget.icon != null) ...[
-                Icon(widget.icon, size: 15, color: fg),
+                AppGlyph(widget.icon, size: 15, color: fg),
                 const SizedBox(width: 5),
               ],
               Text(
@@ -733,7 +774,7 @@ class _GlassButtonState extends State<GlassButton> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (widget.icon != null) ...[
-                Icon(widget.icon, size: 18, color: fg),
+                AppGlyph(widget.icon, size: 18, color: fg),
                 const SizedBox(width: 6),
               ],
               Text(
@@ -823,7 +864,6 @@ class _GlassIconButtonState extends State<GlassIconButton> {
     final p = GlassPalette.of(context);
     final enabled = widget.onPressed != null;
     final hovered = _hovered && enabled;
-    final fg = enabled ? (widget.color ?? p.textPrimary) : p.textMuted;
     final btn = Semantics(
       button: true,
       label: widget.tooltip,
@@ -860,7 +900,12 @@ class _GlassIconButtonState extends State<GlassIconButton> {
                         : null,
                   )
                 : null,
-            child: Icon(widget.icon, size: widget.iconSize, color: fg),
+            child: AppIconTile(
+              widget.icon,
+              size: widget.iconSize + 10,
+              circle: true,
+              color: enabled ? widget.color : p.textMuted,
+            ),
           ),
         ),
       ),
@@ -881,24 +926,12 @@ class GlassFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = GlassPalette.of(context);
     final btn = GestureDetector(
       onTap: onPressed,
-      child: Container(
+      child: SizedBox(
         width: 56,
         height: 56,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: p.accentGradient,
-          boxShadow: [
-            BoxShadow(
-              color: p.accent.withValues(alpha: 0.34),
-              blurRadius: 22,
-              offset: const Offset(0, 8),
-            ),
-          ],
-        ),
-        child: Icon(icon, color: p.onAccent, size: 26),
+        child: AppIconTile(icon, size: 56, circle: true),
       ),
     );
     return tooltip == null ? btn : Tooltip(message: tooltip!, child: btn);
@@ -1027,7 +1060,7 @@ class GlassAppBar extends StatelessWidget implements PreferredSizeWidget {
                         tooltip: MaterialLocalizations.of(
                           context,
                         ).backButtonTooltip,
-                        icon: Icon(
+                        icon: AppGlyph(
                           Icons.chevron_left_rounded,
                           size: 28,
                           color: fg,
@@ -1070,22 +1103,28 @@ class _GlassNavIcon extends StatelessWidget {
     required this.color,
     required this.size,
     required this.count,
+    this.selected = false,
   });
 
   final IconData icon;
   final Color color;
   final double size;
   final int count;
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
+    final p = GlassPalette.of(context);
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        SizedBox(
-          width: size,
-          height: size,
-          child: Icon(icon, size: size, color: color),
+        // 液态玻璃圆形瓷砖:选中皮肤色玻璃,未选磨砂玻璃。
+        AppIconTile(
+          icon,
+          size: size + 8,
+          circle: true,
+          selected: selected,
+          color: selected ? null : p.textMuted,
         ),
         if (count > 0)
           Positioned(top: -7, right: -17, child: GlassBadge(count: count)),
@@ -1143,6 +1182,7 @@ class GlassNavBar extends StatelessWidget {
                   size: 22,
                   color: p.accent,
                   count: item.count,
+                  selected: true,
                 ),
                 const SizedBox(width: 7),
                 Text(
@@ -1210,6 +1250,7 @@ class GlassNavBar extends StatelessWidget {
                                   size: 22,
                                   color: i == index ? p.accent : p.textPrimary,
                                   count: items[i].count,
+                                  selected: i == index,
                                 ),
                               ),
                               const SizedBox(height: 1),
@@ -1479,11 +1520,21 @@ class GlassPopoverMenu extends StatelessWidget {
     required this.actions,
     this.width = 208,
     this.title,
+    this.headerAvatar,
+    this.headerTitle,
+    this.headerSubtitle,
+    this.onHeaderTap,
   });
 
   final List<GlassMenuAction> actions;
   final double width;
   final String? title;
+
+  /// 个人资料头(汉堡菜单):头像 + 昵称 + 签名,点按进个人页。
+  final ImageProvider? headerAvatar;
+  final String? headerTitle;
+  final String? headerSubtitle;
+  final VoidCallback? onHeaderTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1493,11 +1544,77 @@ class GlassPopoverMenu extends StatelessWidget {
       width: width,
       radius: 20,
       blur: true,
+      // 菜单压在彩色卡片上时玻璃染色过重,叠一层中性底保证可读。
+      tint: p.isDark
+          ? Colors.black.withValues(alpha: 0.38)
+          : Colors.white.withValues(alpha: 0.55),
       padding: const EdgeInsets.all(6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (headerTitle != null) ...[
+            InkWell(
+              borderRadius: BorderRadius.circular(GlassRadius.field),
+              overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+              splashFactory: NoSplash.splashFactory,
+              onTap: onHeaderTap == null
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      onHeaderTap!();
+                    },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 21,
+                      backgroundColor: p.accentTint,
+                      backgroundImage: headerAvatar,
+                      child: headerAvatar == null
+                          ? Text(
+                              headerTitle!.characters.firstOrNull ?? '?',
+                              style: TextStyle(
+                                color: p.accent,
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: GlassSpace.sm + 2),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headerTitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GlassText.headline(p).copyWith(fontSize: 15),
+                          ),
+                          if (headerSubtitle != null &&
+                              headerSubtitle!.isNotEmpty)
+                            Text(
+                              headerSubtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: GlassText.caption(p),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Container(
+              height: 0.5,
+              margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+              color: p.separator,
+            ),
+          ],
           if (title != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
@@ -1529,7 +1646,6 @@ class _GlassPopoverActionRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
     final fg = danger ? p.critical : p.textPrimary;
-    final iconFg = danger ? p.critical : (action.color ?? p.accent);
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -1548,15 +1664,10 @@ class _GlassPopoverActionRow extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             child: Row(
               children: [
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: p.chipFill,
-                    borderRadius: BorderRadius.circular(GlassRadius.iconBase),
-                  ),
-                  child: Icon(action.icon, size: 17, color: iconFg),
+                AppIconTile(
+                  action.icon,
+                  size: AppIconSize.small,
+                  color: danger ? p.critical : action.color,
                 ),
                 const SizedBox(width: GlassSpace.sm),
                 Expanded(
@@ -1667,16 +1778,7 @@ class EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: compact ? 56 : 72,
-              height: compact ? 56 : 72,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: p.accentTint,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: compact ? 26 : 32, color: p.accent),
-            ),
+            AppIconTile(icon, size: compact ? 52 : 64, circle: true),
             const SizedBox(height: GlassSpace.lg),
             Text(
               title,
@@ -1719,7 +1821,7 @@ class ErrorPanel extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.error_outline_rounded, color: p.critical, size: 22),
+          AppGlyph(Icons.error_outline_rounded, color: p.critical, size: 22),
           const SizedBox(width: GlassSpace.md),
           Expanded(
             child: Column(
@@ -1800,7 +1902,7 @@ class GlassTextField extends StatelessWidget {
           if (prefixIcon != null) ...[
             Padding(
               padding: const EdgeInsets.only(left: 10),
-              child: Icon(prefixIcon, size: 18, color: p.textMuted),
+              child: AppGlyph(prefixIcon, size: 18, color: p.textMuted),
             ),
           ],
           Expanded(

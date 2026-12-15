@@ -9,6 +9,7 @@ import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 全库消息搜索:文本 + 文件名,跨全部会话,点击跳转会话。
 class SearchPage extends StatefulWidget {
@@ -22,6 +23,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final _controller = TextEditingController();
   List<Message> _results = const [];
+  int _tab = 0; // 0全部 1消息 2文件 3联系人
 
   /// 击键防抖(300ms):旧版每击键同步全库 LIKE 查询,大库上 UI 线程卡顿。
   Timer? _debounce;
@@ -151,50 +153,176 @@ class _SearchPageState extends State<SearchPage> {
                 onChanged: (_) => _onChanged(),
               ),
             ),
-            Expanded(
-              child: _results.isEmpty
-                  ? EmptyState(
-                      compact: true,
-                      icon: Icons.search_rounded,
-                      title: _controller.text.isEmpty
-                          ? L10n.t('search.empty')
-                          : L10n.t('search.noMatch'),
-                    )
-                  : ListView.builder(
-                      padding: EdgeInsets.zero,
-                      itemCount: _results.length,
-                      itemBuilder: (ctx, i) {
-                        final m = _results[i];
-                        final (name, icon, _) = _convInfo(m);
-                        final isMine =
-                            m.senderId == widget.engine.identity.deviceId;
-                        final snippet = switch (m.kind) {
-                          Message.kindImage => '[图片] ${m.text}',
-                          Message.kindVideo => '[视频] ${m.text}',
-                          Message.kindFile => '[文件] ${m.fileName ?? ''}',
-                          Message.kindVoice => '[语音] ${m.durationMs / 1000}s',
-                          _ => m.text,
-                        };
-                        return GlassRow(
-                          leading: CircleAvatar(
-                            radius: 18,
-                            backgroundColor: p.accentTint,
-                            child: Icon(icon, size: 18, color: p.accent),
-                          ),
-                          title: snippet,
-                          subtitle: isMine ? '我 → $name' : '$name → 我',
-                          trailing: Text(
-                            _timeText(m.createdAtMs),
-                            style: GlassText.caption2(p),
-                          ),
-                          onTap: () => _open(m),
-                        );
-                      },
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  for (final (i, label) in ['全部', '消息', '文件', '联系人'].indexed)
+                    ChoiceChip(
+                      label: Text(label),
+                      selected: _tab == i,
+                      onSelected: (_) => setState(() => _tab = i),
                     ),
+                ],
+              ),
             ),
+            Expanded(child: _body(p)),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _body(GlassPalette p) {
+    final query = _controller.text.trim();
+    if (_tab == 3) {
+      final peers = widget.engine.peers
+          .where(
+            (e) =>
+                query.isEmpty ||
+                e.deviceName.toLowerCase().contains(query.toLowerCase()),
+          )
+          .toList();
+      final groups = widget.engine.groups
+          .where((g) => query.isEmpty || g.name.contains(query))
+          .toList();
+      if (peers.isEmpty && groups.isEmpty) {
+        return EmptyState(
+          compact: true,
+          icon: Icons.person_search_outlined,
+          title: query.isEmpty ? '输入关键词搜索联系人' : '没有匹配的联系人',
+        );
+      }
+      return ListView(
+        children: [
+          for (final peer in peers)
+            GlassRow(
+              icon: Icons.person_outline_rounded,
+              title: peer.deviceName,
+              subtitle: peer.platform,
+              chevron: true,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) =>
+                      ChatPage(peer: peer, engine: widget.engine),
+                ),
+              ),
+            ),
+          for (final g in groups)
+            GlassRow(
+              icon: Icons.groups_outlined,
+              title: g.name,
+              subtitle: '${g.memberIds.length} 名成员',
+              chevron: true,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ChatPage(
+                    peer: peerForGroupChat(widget.engine, g),
+                    engine: widget.engine,
+                    group: g,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+    final filtered = _results.where((m) {
+      return switch (_tab) {
+        1 => m.kind == Message.kindText,
+        2 => Message.hasFilePayload(m.kind),
+        _ => true,
+      };
+    }).toList();
+    if (filtered.isEmpty) {
+      return EmptyState(
+        compact: true,
+        icon: Icons.search_rounded,
+        title: query.isEmpty
+            ? L10n.t('search.empty')
+            : L10n.t('search.noMatch'),
+      );
+    }
+    return ListView.builder(
+      padding: EdgeInsets.zero,
+      itemCount: filtered.length,
+      itemBuilder: (ctx, i) {
+        final m = filtered[i];
+        final (name, icon, _) = _convInfo(m);
+        final isMine = m.senderId == widget.engine.identity.deviceId;
+        final snippet = switch (m.kind) {
+          Message.kindImage => '[图片] ${m.text}',
+          Message.kindVideo => '[视频] ${m.text}',
+          Message.kindFile => '[文件] ${m.fileName ?? ''}',
+          Message.kindVoice => '[语音] ${m.durationMs / 1000}s',
+          _ => m.text,
+        };
+        return InkWell(
+          onTap: () => _open(m),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              children: [
+                CircleAvatar(
+                  radius: 18,
+                  backgroundColor: p.accentTint,
+                  child: AppGlyph(icon, size: 18, color: p.accent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _highlight(snippet, query, p),
+                      Text(
+                        isMine ? '我 → $name' : '$name → 我',
+                        style: GlassText.caption(p),
+                      ),
+                    ],
+                  ),
+                ),
+                Text(_timeText(m.createdAtMs), style: GlassText.caption2(p)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _highlight(String text, String query, GlassPalette p) {
+    final style = GlassText.body(p);
+    if (query.isEmpty) {
+      return Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: style);
+    }
+    final lower = text.toLowerCase();
+    final q = query.toLowerCase();
+    final spans = <TextSpan>[];
+    var start = 0;
+    while (true) {
+      final i = lower.indexOf(q, start);
+      if (i < 0) {
+        spans.add(TextSpan(text: text.substring(start)));
+        break;
+      }
+      if (i > start) spans.add(TextSpan(text: text.substring(start, i)));
+      spans.add(
+        TextSpan(
+          text: text.substring(i, i + q.length),
+          style: TextStyle(
+            color: p.accent,
+            fontWeight: FontWeight.w800,
+            backgroundColor: p.accentTint,
+          ),
+        ),
+      );
+      start = i + q.length;
+    }
+    return Text.rich(
+      TextSpan(style: style, children: spans),
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
     );
   }
 

@@ -121,7 +121,7 @@ class CallManager {
 
   // ------------------------------------------------------------ 发起
 
-  Future<bool> startCall(String peerId, {required bool video}) async {
+  Future<bool> startCall(String peerId, {required bool video, bool screen = false}) async {
     if (_state != CallState.idle) return false;
     // 没有任何活链路(局域网 gRPC / WebRTC 均未建立)时,callOffer 会被
     // _pushLive 直接丢弃、不进离线邮箱:主叫会白等 45 秒超时。这里提前
@@ -142,7 +142,7 @@ class CallManager {
     RTCPeerConnection? pc;
     MediaStream? stream;
     try {
-      stream = await _openUserMedia(video, gen, callId);
+      stream = await _openUserMedia(video, gen, callId, screen: screen);
       // 竞态:打开摄像头期间用户已挂断/对方已取消/glare 已切换 →
       // 只清理自己新建的资源,不继续建 PC、发 offer,不误杀新通话。
       if (stream == null ||
@@ -506,14 +506,36 @@ class CallManager {
 
   /// 打开本地媒体;返回 null 表示打开期间通话已被挂断/glare 取代,
   /// 轨道已就地释放,调用方不要再用。
-  Future<MediaStream?> _openUserMedia(
-      bool video, int gen, String callId) async {
-    final stream = await navigator.mediaDevices.getUserMedia({
-      'audio': true,
-      'video': video
-          ? {'facingMode': 'user', 'width': 640, 'height': 480}
-          : false,
-    });
+  Future<MediaStream?> _openUserMedia(bool video, int gen, String callId,
+      {bool screen = false}) async {
+    // 屏幕共享:桌面端 getDisplayMedia 采集屏幕(系统选源弹窗),
+    // 失败回退摄像头。移动端平台不支持时同样回退。
+    MediaStream stream;
+    if (screen) {
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          'audio': false,
+          'video': true,
+        });
+        final mic = await navigator.mediaDevices
+            .getUserMedia({'audio': true, 'video': false});
+        for (final track in mic.getAudioTracks()) {
+          await stream.addTrack(track);
+        }
+      } catch (_) {
+        stream = await navigator.mediaDevices.getUserMedia({
+          'audio': true,
+          'video': {'facingMode': 'user', 'width': 640, 'height': 480},
+        });
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': video
+            ? {'facingMode': 'user', 'width': 640, 'height': 480}
+            : false,
+      });
+    }
     if (gen != _gen || callId != _callId) {
       await _disposeQuietly(stream);
       return null;

@@ -14,6 +14,7 @@ import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'webrtc_link.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 远程配对页(Tab 结构):
 ///
@@ -374,7 +375,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
             children: [
               Row(
                 children: [
-                  Icon(Icons.wifi_outlined, color: p.accent, size: 20),
+                  AppGlyph(Icons.wifi_outlined, color: p.accent, size: 20),
                   const SizedBox(width: GlassSpace.sm),
                   Text('同一局域网', style: GlassText.headline(p)),
                 ],
@@ -429,7 +430,7 @@ class _RemotePairPageState extends State<RemotePairPage> {
             children: [
               Row(
                 children: [
-                  Icon(
+                  AppGlyph(
                     Icons.travel_explore_outlined,
                     color: p.accent,
                     size: 20,

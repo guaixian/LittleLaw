@@ -161,6 +161,10 @@ class MessageStateChanged extends EngineEvent {
 //  - 删除即墓碑:ChatDeleted 到达后两端都硬删除,Telegram 模式。
 // ---------------------------------------------------------------------------
 
+
+/// 与某台设备的当前连接路径(UI 状态可视化)。
+enum PeerLinkKind { direct, mailbox, offline }
+
 class SyncEngine extends pbg.SyncServiceBase {
   SyncEngine({
     required this.identity,
@@ -210,8 +214,24 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   bool isOnline(String peerId) => (_sinks[peerId]?.isNotEmpty) ?? false;
 
+  /// 连接路径可视化:直连(有开放信封流)/离线邮箱(中继已连,
+  /// 消息经邮箱兜底)/离线(仅本地队列,重连补发)。WebRTC P2P
+  /// 由 app 层 rtcManager 叠加判定为「远程直连」。
+  PeerLinkKind linkKind(String peerId) {
+    if (isOnline(peerId)) return PeerLinkKind.direct;
+    if (_rendezvous?.connected ?? false) return PeerLinkKind.mailbox;
+    return PeerLinkKind.offline;
+  }
+
+  bool get rendezvousConnected => _rendezvous?.connected ?? false;
+
   /// 发送文本消息。
-  Future<Message> sendText(String peerId, String text) async {
+  Future<Message> sendText(
+    String peerId,
+    String text, {
+    String entities = '',
+    int expireAfterSec = 0,
+  }) async {
     final msg = await _commitMessage(
       peerId,
       (lamport, createdAt) => Message(
@@ -222,6 +242,8 @@ class SyncEngine extends pbg.SyncServiceBase {
         createdAtMs: createdAt,
         kind: Message.kindText,
         text: text,
+        entities: entities,
+        expireAfterSec: expireAfterSec,
       ),
     );
     _mirrorChat(peerId, msg);
@@ -248,6 +270,11 @@ class SyncEngine extends pbg.SyncServiceBase {
         fileSha256: fileMsg.fileSha256.isEmpty ? null : fileMsg.fileSha256,
         durationMs: fileMsg.durationMs,
         fileState: Message.fileStatePending,
+        text: fileMsg.text,
+        entities: fileMsg.entities,
+        expireAfterSec: fileMsg.expireAfterSec,
+        albumId: fileMsg.albumId,
+        spoiler: fileMsg.spoiler,
       ),
     );
     _mirrorChat(peerId, msg);
@@ -363,6 +390,35 @@ class SyncEngine extends pbg.SyncServiceBase {
       _trackPending(other, seq, m.msgId);
       _push(other, pb.Envelope(id: const Uuid().v4(), chat: proto));
     }
+  }
+
+  /// 编辑自己发的文本消息:本地更新 + edited 信封同步(群扇出/1:1/镜像)。
+  /// 旧版对端收到同 msg_id 会按幂等忽略,不会乱码或重复。
+  Future<bool> editMessage(
+    Message m,
+    String newText, {
+    String entities = '',
+  }) async {
+    if (!store.updateMessageText(m.msgId, newText, entities)) return false;
+    m.text = newText;
+    m.entities = entities;
+    m.edited = true;
+    _events.add(MessageStateChanged(m.msgId));
+    final proto = _chatToProto(m)..edited = true;
+    if (m.convId.startsWith('g:')) {
+      final gid = m.convId.substring(2);
+      _fanOutGroup(gid, proto..groupId = gid);
+    } else {
+      final parts = m.convId.split(':');
+      final other = (parts.length > 1 && parts.first == identity.deviceId)
+          ? parts.last
+          : parts.first;
+      final seq = store.appendOp(other, Op.typeMsg, proto.writeToBuffer());
+      proto.opSeq = Int64(seq);
+      _push(other, pb.Envelope(id: const Uuid().v4(), chat: proto));
+      _mirrorChat(other, m);
+    }
+    return true;
   }
 
   /// 多设备镜像:把发给 [peerId] 的消息同步给"我的设备"(带 conv_peer 标记)。
@@ -688,7 +744,12 @@ class SyncEngine extends pbg.SyncServiceBase {
 
   /// 发送群消息:同一 msg_id 扇出给每个成员(每条链路独立 E2E 加密),
   /// 重复到达按 msg_id 幂等去重;同时镜像给自己的其他设备。
-  Future<Message> sendGroupText(String groupId, String text) async {
+  Future<Message> sendGroupText(
+    String groupId,
+    String text, {
+    String entities = '',
+    int expireAfterSec = 0,
+  }) async {
     final convId = Group.convIdOf(groupId);
     final msg = Message(
       msgId: const Uuid().v4(),
@@ -698,6 +759,8 @@ class SyncEngine extends pbg.SyncServiceBase {
       createdAtMs: DateTime.now().millisecondsSinceEpoch,
       kind: Message.kindText,
       text: text,
+      entities: entities,
+      expireAfterSec: expireAfterSec,
     );
     store.insertMessage(msg);
     _fanOutGroup(groupId, _chatToProto(msg)..groupId = groupId);
@@ -724,6 +787,11 @@ class SyncEngine extends pbg.SyncServiceBase {
       fileSha256: fileMsg.fileSha256.isEmpty ? null : fileMsg.fileSha256,
       durationMs: fileMsg.durationMs,
       fileState: Message.fileStatePending,
+      text: fileMsg.text,
+      entities: fileMsg.entities,
+      expireAfterSec: fileMsg.expireAfterSec,
+      albumId: fileMsg.albumId,
+      spoiler: fileMsg.spoiler,
     );
     store.insertMessage(msg);
     _fanOutGroup(groupId, fileMsg..groupId = groupId);
@@ -1539,6 +1607,11 @@ class SyncEngine extends pbg.SyncServiceBase {
         fileState: Message.hasFilePayload(chat.kind)
             ? Message.fileStatePending
             : 0,
+        entities: chat.entities,
+        expireAfterSec: chat.expireAfterSec,
+        albumId: chat.albumId,
+        spoiler: chat.spoiler,
+        edited: chat.edited,
       );
     } else {
       // 多设备镜像:conv_peer 指明会话实际属于哪个对方设备。
@@ -1562,9 +1635,22 @@ class SyncEngine extends pbg.SyncServiceBase {
         fileState: Message.hasFilePayload(chat.kind)
             ? Message.fileStatePending
             : 0,
+        entities: chat.entities,
+        expireAfterSec: chat.expireAfterSec,
+        albumId: chat.albumId,
+        spoiler: chat.spoiler,
+        edited: chat.edited,
       );
     }
     store.observeLamport(msg.convId, msg.lamport);
+    // 编辑更新:同 msg_id 已存在且 edited 标记 → 覆盖正文/entities,
+    // 不新增消息;原作者校验已在上方 sender 授权完成。
+    if (chat.edited && store.getMessage(chat.msgId) != null) {
+      store.updateMessageText(chat.msgId, chat.text, chat.entities);
+      _advanceCursor(peerId, chat.opSeq);
+      _events.add(MessageStateChanged(chat.msgId));
+      return;
+    }
     final isNew = store.insertMessage(msg);
     _advanceCursor(peerId, chat.opSeq);
     if (isNew) {
@@ -1755,6 +1841,11 @@ class SyncEngine extends pbg.SyncServiceBase {
     fileSize: Int64(m.fileSize ?? 0),
     fileSha256: m.fileSha256 ?? '',
     durationMs: m.durationMs,
+    entities: m.entities,
+    expireAfterSec: m.expireAfterSec,
+    albumId: m.albumId,
+    spoiler: m.spoiler,
+    edited: m.edited,
   );
 
   /// 供会话内部使用:连出通道打开时发送 Hello。

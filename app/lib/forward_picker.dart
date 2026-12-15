@@ -8,6 +8,7 @@ import 'i18n.dart';
 import 'theme/glass_tokens.dart';
 import 'toast.dart';
 import 'widgets/glass.dart';
+import 'widgets/app_icon.dart';
 
 /// 转发选择器:把内容(text / 文件,可多个)发到某个会话(1:1 或群)。
 /// 供消息长按"转发"、批量转发与系统分享入口共用。
@@ -154,7 +155,7 @@ class _ForwardSheet extends StatelessWidget {
               backgroundColor: p.accentTint,
               backgroundImage: Avatars.imageOf(engine, groupId: g.id),
               child: Avatars.imageOf(engine, groupId: g.id) == null
-                  ? Icon(Icons.groups_outlined, size: 18, color: p.accent)
+                  ? AppGlyph(Icons.groups_outlined, size: 18, color: p.accent)
                   : null,
             ),
             title: g.name,
@@ -169,7 +170,7 @@ class _ForwardSheet extends StatelessWidget {
               backgroundColor: p.accentTint,
               backgroundImage: Avatars.imageOf(engine, peerId: peer.deviceId),
               child: Avatars.imageOf(engine, peerId: peer.deviceId) == null
-                  ? Icon(
+                  ? AppGlyph(
                       peer.platform == 'android' || peer.platform == 'ios'
                           ? Icons.smartphone
                           : Icons.computer_outlined,
