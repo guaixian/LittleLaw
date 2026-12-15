@@ -9,6 +9,7 @@ on:
 jobs:
   # ------------------------------------------------ 核心引擎测试
   core-test:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
