@@ -424,6 +424,11 @@ class LittleLawEngine {
     final pending = store.unpairOutbox();
     for (final entry in pending) {
       if (entry.deviceId != peerId) continue;
+      // 已重新配对的 peer 不发旧解绑通知(清箱即可)。
+      if (store.getPeer(peerId) != null) {
+        store.clearUnpairNotice(peerId);
+        continue;
+      }
       sync.sendUnpairNotice(peerId);
       store.clearUnpairNotice(peerId);
     }
@@ -436,6 +441,9 @@ class LittleLawEngine {
 
   /// 待批准的配对请求(弹 PIN 核对框)。
   Stream<PairRequestEvent> get pairRequests => pairing.requests;
+
+  /// 当前挂起的配对请求(UI 补弹用)。
+  List<PairRequestEvent> get pendingPairRequests => pairing.pendingRequests;
 
   /// 聊天/删除/剪贴板/在线状态事件。
   Stream<EngineEvent> get events => sync.events;

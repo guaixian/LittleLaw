@@ -8,7 +8,6 @@ import 'chat_page.dart';
 import 'globals.dart';
 import 'group_create_page.dart';
 import 'feature_pages.dart';
-import 'feature_store.dart';
 import 'i18n.dart';
 import 'pins.dart';
 import 'profile_setup.dart';
@@ -20,7 +19,7 @@ import 'widgets/app_icon.dart';
 import 'widgets/home_header.dart';
 
 /// 聊天列表(Telegram iOS 式):顶栏头像/标题/搜索/新建 +
-/// 文件夹标签过滤 + 全幅会话行。个人资料在设置页与顶栏头像入口。
+/// 全幅会话行。个人资料在设置页与顶栏头像入口。
 class MessagesPage extends StatefulWidget {
   const MessagesPage({
     super.key,
@@ -42,7 +41,6 @@ class MessagesPage extends StatefulWidget {
 class _MessagesPageState extends State<MessagesPage> {
   StreamSubscription<EngineEvent>? _subscription;
   Timer? _refreshTimer;
-  int _folder = 0; // 0全部 1私聊 2群聊 3未读
 
   @override
   void initState() {
@@ -103,29 +101,7 @@ class _MessagesPageState extends State<MessagesPage> {
         if (ap != bp) return ap.compareTo(bp);
         return b.atMs.compareTo(a.atMs);
       });
-    bool isGroup(ConvSummary s) => s.convId.startsWith('g:');
-    final counts = <int>[
-      summaries.fold<int>(0, (a, s) => a + s.unread),
-      summaries.where((s) => !isGroup(s)).fold<int>(0, (a, s) => a + s.unread),
-      summaries.where(isGroup).fold<int>(0, (a, s) => a + s.unread),
-      summaries.where((s) => s.unread > 0).length,
-    ];
-    final customFolders = FeatureStore.folders.value;
-    final visible = summaries
-        .where((s) {
-          if (_folder >= 4) {
-            final idx = _folder - 4;
-            if (idx >= customFolders.length) return true;
-            return customFolders[idx].convKeys.contains(_pinKeyOf(s));
-          }
-          return switch (_folder) {
-            1 => !isGroup(s),
-            2 => isGroup(s),
-            3 => s.unread > 0,
-            _ => true,
-          };
-        })
-        .toList();
+    final visible = summaries;
 
     return PageScaffold(
       child: CustomScrollView(
@@ -145,9 +121,7 @@ class _MessagesPageState extends State<MessagesPage> {
                 ),
               ),
               onSearch: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => SearchPage(engine: engine),
-                ),
+                MaterialPageRoute(builder: (_) => SearchPage(engine: engine)),
               ),
             ),
           ),
@@ -163,26 +137,22 @@ class _MessagesPageState extends State<MessagesPage> {
               ),
             ),
           ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _FolderBarDelegate(child: _folderBar(p, counts)),
-          ),
           if (visible.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 36),
                 child: EmptyState(
-                icon: Icons.chat_bubble_outline_rounded,
-                title: L10n.t('messages.emptyTitle'),
-                message: L10n.t('messages.emptyBody'),
-                action: widget.onOpenContacts == null
-                    ? null
-                    : GlassButton(
-                        label: L10n.t('messages.openContacts'),
-                        icon: Icons.people_outline_rounded,
-                        kind: GlassButtonKind.secondary,
-                        onPressed: widget.onOpenContacts,
-                      ),
+                  icon: Icons.chat_bubble_outline_rounded,
+                  title: L10n.t('messages.emptyTitle'),
+                  message: L10n.t('messages.emptyBody'),
+                  action: widget.onOpenContacts == null
+                      ? null
+                      : GlassButton(
+                          label: L10n.t('messages.openContacts'),
+                          icon: Icons.people_outline_rounded,
+                          kind: GlassButtonKind.secondary,
+                          onPressed: widget.onOpenContacts,
+                        ),
                 ),
               ),
             )
@@ -205,9 +175,8 @@ class _MessagesPageState extends State<MessagesPage> {
 
   List<HomeQuickAction> _quickActions(GlassPalette p) {
     final engine = widget.engine;
-    void push(Widget page) => Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => page));
+    void push(Widget page) =>
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
     return [
       HomeQuickAction(
         icon: Icons.group_add_outlined,
@@ -242,105 +211,6 @@ class _MessagesPageState extends State<MessagesPage> {
     ];
   }
 
-  /// 文件夹标签条(全部/私聊/群聊/未读 + 自定义文件夹),真过滤。
-  Widget _folderBar(GlassPalette p, List<int> counts) {
-    final labels = [
-      '全部',
-      '私聊',
-      '群聊',
-      '未读',
-      for (final f in FeatureStore.folders.value) f.name,
-    ];
-    final icons = [
-      Icons.inbox_outlined,
-      Icons.person_outline_rounded,
-      Icons.groups_outlined,
-      Icons.mark_chat_unread_outlined,
-      for (final _ in FeatureStore.folders.value) Icons.folder_outlined,
-    ];
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: p.isDark ? p.cardTop : Colors.white.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.cardBorder, width: 0.8),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (var i = 0; i < labels.length; i++)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: GestureDetector(
-                  onTap: () => setState(() => _folder = i),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 7,
-                      horizontal: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _folder == i
-                          ? (p.isDark
-                                ? Colors.white.withValues(alpha: 0.14)
-                                : Colors.black.withValues(alpha: 0.07))
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(13),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AppGlyph(
-                          icons[i],
-                          size: 15,
-                          color: _folder == i ? p.accent : p.textMuted,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          labels[i],
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: _folder == i
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        if (i < counts.length && counts[i] > 0) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _folder == i
-                                  ? p.accent
-                                  : p.textMuted.withValues(alpha: 0.55),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '${counts[i]}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: Colors.white,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _ConversationTile extends StatelessWidget {
@@ -548,7 +418,6 @@ class _ConversationTile extends StatelessWidget {
   }
 }
 
-
 /// 个人卡收缩头:展开 168 → 收缩 92,徽章/签名随收缩淡出。
 class _HomeCardDelegate extends SliverPersistentHeaderDelegate {
   const _HomeCardDelegate({
@@ -582,8 +451,8 @@ class _HomeCardDelegate extends SliverPersistentHeaderDelegate {
       child: Align(
         alignment: Alignment.topCenter,
         child: HomeProfileCard(
-      engine: engine,
-      shrink: shrink,
+          engine: engine,
+          shrink: shrink,
           onTap: onTap,
           onScan: onScan,
           onSearch: onSearch,
@@ -596,24 +465,3 @@ class _HomeCardDelegate extends SliverPersistentHeaderDelegate {
   bool shouldRebuild(_HomeCardDelegate old) => engine != old.engine;
 }
 
-class _FolderBarDelegate extends SliverPersistentHeaderDelegate {
-  const _FolderBarDelegate({required this.child});
-
-  final Widget child;
-
-  @override
-  double get maxExtent => 52;
-
-  @override
-  double get minExtent => 52;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) => SizedBox(height: maxExtent, child: Align(child: child));
-
-  @override
-  bool shouldRebuild(_FolderBarDelegate old) => child != old.child;
-}

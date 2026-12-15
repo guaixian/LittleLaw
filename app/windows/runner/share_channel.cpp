@@ -11,6 +11,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <windows.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <objbase.h>
 #include <wincodec.h>
@@ -298,6 +299,45 @@ std::string MapString(const flutter::EncodableMap& map, const char* key) {
   return std::get<std::string>(it->second);
 }
 
+// 在资源管理器中定位并选中文件。不能走 explorer.exe 命令行:
+// /select, 后带空格或整体被引号包住时 explorer 都识别不了,
+// 会打开默认目录「文档」;Dart Process 的 argv 引号规则拼不出
+// /select,"含空格路径" 这种形式。直接用 Shell API。
+// SDK 头文件声明不全,动态取 shell32 导出。
+bool RevealInFolder(const std::wstring& path) {
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+  if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+    // 目录本身:直接打开该目录。
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(
+               nullptr, L"open", path.c_str(), nullptr, nullptr,
+               SW_SHOWNORMAL)) > 32;
+  }
+  using IlCreateFromPathW = void* (*)(const wchar_t*);
+  using ShOpenFolderAndSelectItems =
+      HRESULT (*)(void*, UINT, void**, DWORD);
+  HMODULE shell32 = GetModuleHandleW(L"shell32.dll");
+  if (shell32) {
+    auto ilCreate = reinterpret_cast<IlCreateFromPathW>(
+        GetProcAddress(shell32, "ILCreateFromPathW"));
+    auto openSelect = reinterpret_cast<ShOpenFolderAndSelectItems>(
+        GetProcAddress(shell32, "SHOpenFolderAndSelectItems"));
+    if (ilCreate && openSelect) {
+      void* pidl = ilCreate(path.c_str());
+      if (pidl) {
+        const HRESULT hr = openSelect(pidl, 0, nullptr, 0);
+        CoTaskMemFree(pidl);
+        if (SUCCEEDED(hr)) return true;
+      }
+    }
+  }
+  // 兜底:自己拼 explorer 参数字符串(/select, 与引号路径无空格)。
+  const std::wstring params = L"/select,\"" + path + L"\"";
+  return reinterpret_cast<INT_PTR>(ShellExecuteW(
+             nullptr, L"open", L"explorer.exe", params.c_str(), nullptr,
+             SW_SHOWNORMAL)) > 32;
+}
+
 }  // namespace
 
 void FlutterWindow::RegisterShareChannel() {
@@ -353,6 +393,15 @@ void FlutterWindow::RegisterShareChannel() {
           } else {
             const bool ok = CopyFilesToClipboard(hwnd, paths);
             result->Success(EncodableValue(ok ? "clipboard" : "failed"));
+          }
+        } else if (method == "revealInFolder") {
+          const auto* map = ArgMap(args);
+          const std::string path = map ? MapString(*map, "path") : "";
+          if (path.empty()) {
+            result->Error("ARG", "path required");
+          } else {
+            result->Success(
+                EncodableValue(RevealInFolder(FromUtf8(path))));
           }
         } else if (method == "readClipboardImage") {
           const std::string path = ClipboardImageToFile(hwnd);

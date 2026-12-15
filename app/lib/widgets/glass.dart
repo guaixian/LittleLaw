@@ -19,7 +19,7 @@ import 'app_icon.dart';
 ///  * 不使用水波纹;按压只做 0.985 缩放 + 触感反馈。
 /// ---------------------------------------------------------------------------
 
-/// 页面背景:Telegram 式纯色底(浅灰分组底/深蓝灰),无渐变无光晕。
+/// 页面背景:皮肤色调柔和渐变 + 三团光晕(皮肤只染背景氛围)。
 /// 玻璃只出现在功能层(tab bar/导航/输入栏),内容区一律实色。
 class GlassBackground extends StatelessWidget {
   const GlassBackground({
@@ -36,7 +36,7 @@ class GlassBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    // 原版背景:蓝紫粉渐变 + 三团柔光(左上蓝/右中紫/左下粉)。
+    // 皮肤背景:柔和渐变 + 三团光晕(左上/右中/左下)。
     // [color] 仅作兼容保留,不再压成实色。
     Widget bg = DecoratedBox(
       decoration: BoxDecoration(gradient: p.backgroundGradient),
@@ -1118,14 +1118,8 @@ class _GlassNavIcon extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        // 液态玻璃圆形瓷砖:选中皮肤色玻璃,未选磨砂玻璃。
-        AppIconTile(
-          icon,
-          size: size + 8,
-          circle: true,
-          selected: selected,
-          color: selected ? null : p.textMuted,
-        ),
+        // 无灰色圆形背景:只留字形,选中靠强调色 + 胶囊滑块。
+        AppGlyph(icon, size: size + 2, color: selected ? p.accent : color),
         if (count > 0)
           Positioned(top: -7, right: -17, child: GlassBadge(count: count)),
       ],
@@ -1248,7 +1242,9 @@ class GlassNavBar extends StatelessWidget {
                                 child: _GlassNavIcon(
                                   icon: items[i].icon,
                                   size: 22,
-                                  color: i == index ? p.accent : p.textPrimary,
+                                  color: i == index
+                                      ? p.accent
+                                      : p.textSecondary,
                                   count: items[i].count,
                                   selected: i == index,
                                 ),
@@ -1264,7 +1260,9 @@ class GlassNavBar extends StatelessWidget {
                                   fontWeight: i == index
                                       ? FontWeight.w600
                                       : FontWeight.w500,
-                                  color: i == index ? p.accent : p.textPrimary,
+                                  color: i == index
+                                      ? p.accent
+                                      : p.textSecondary,
                                 ),
                               ),
                             ],
@@ -1752,7 +1750,8 @@ class StatusDot extends StatelessWidget {
   }
 }
 
-/// 空态:图标 + 标题 + 说明 + 可选操作。
+/// 空态:简洁文字 + 可选操作,不再用大图标提示。
+/// [icon] 参数保留兼容旧调用,不再渲染。
 class EmptyState extends StatelessWidget {
   const EmptyState({
     super.key,
@@ -1778,8 +1777,6 @@ class EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AppIconTile(icon, size: compact ? 52 : 64, circle: true),
-            const SizedBox(height: GlassSpace.lg),
             Text(
               title,
               textAlign: TextAlign.center,

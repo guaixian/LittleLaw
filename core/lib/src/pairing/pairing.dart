@@ -156,7 +156,25 @@ class PairingManager extends pbg.PairingServiceBase {
   final _requestRates = <String, List<int>>{};
 
   /// 配对请求事件(UI 监听并弹窗)。
-  Stream<PairRequestEvent> get requests => _requestsController.stream;
+  ///
+  /// 订阅时先回放当前挂起的请求:broadcast 流不回放,UI 订阅晚于
+  /// 请求到达(引擎重启/页面重建/弹窗监听重挂)时请求会静默丢失,
+  /// 对方等到超时也看不到弹窗——桌面发起、对方不弹即此类。
+  Stream<PairRequestEvent> get requests => Stream.multi((controller) {
+    for (final event in _pending.values) {
+      if (!event.completer.isCompleted) controller.add(event);
+    }
+    final sub = _requestsController.stream.listen(
+      controller.add,
+      onError: controller.addError,
+    );
+    controller.onCancel = () => sub.cancel();
+  });
+
+  /// 当前挂起的配对请求快照(UI 补弹/对账用)。
+  List<PairRequestEvent> get pendingRequests => _pending.values
+      .where((e) => !e.completer.isCompleted)
+      .toList(growable: false);
 
   pb.DeviceInfo get myInfo => pb.DeviceInfo(
     deviceId: identity.deviceId,
@@ -436,6 +454,11 @@ class PairingManager extends pbg.PairingServiceBase {
     if (_disposed) return;
     for (final entry in store.unpairOutbox()) {
       if (_disposed) return;
+      // 已重新配对:旧解绑通知作废,清箱不发。
+      if (store.getPeer(entry.deviceId) != null) {
+        store.clearUnpairNotice(entry.deviceId);
+        continue;
+      }
       final host = entry.lastHost;
       final port = entry.lastPort;
       if (host == null || host.isEmpty || port == null) continue;
@@ -472,9 +495,13 @@ class PairingManager extends pbg.PairingServiceBase {
     _wipePeer(peerId, queueNotice: false, remote: true);
   }
 
-  /// 解除配对(双端):通知对方 + 本地清除。
+  /// 解除配对(双端):本地立即清除 + 通知对方(离线进 outbox 补发)。
+  ///
+  /// 顺序不能反:旧版先拨对方再本地清,且 RPC 无超时——对方离线
+  /// (手机关 Wi-Fi)时连接长时间挂起,本地会话窗口一直不移除,
+  /// 直到对方重连才突然消失。先入箱+本地清,再限时通知,成功清箱。
   Future<void> unpairWith(Peer peer) async {
-    var notified = false;
+    _wipePeer(peer.deviceId, queueNotice: true);
     final ch = PeerChannel.connect(
       host: peer.lastHost ?? '',
       port: peer.lastPort ?? grpcPort,
@@ -483,19 +510,21 @@ class PairingManager extends pbg.PairingServiceBase {
     );
     try {
       final client = pbg.PairingServiceClient(ch.channel);
-      await client.unpair(
-        pb.UnpairRequest(deviceId: identity.deviceId),
-        options: CallOptions(
-          metadata: Auth.metadata(identity.deviceId, peer.token),
-        ),
-      );
-      notified = true;
+      await client
+          .unpair(
+            pb.UnpairRequest(deviceId: identity.deviceId),
+            options: CallOptions(
+              metadata: Auth.metadata(identity.deviceId, peer.token),
+              timeout: const Duration(seconds: 5),
+            ),
+          )
+          .timeout(const Duration(seconds: 8));
+      store.clearUnpairNotice(peer.deviceId);
     } catch (_) {
-      // 对方不在线:走 outbox,链路恢复后补发解绑通知。
+      // 对方不在线:留在 outbox,发现/定时补发。
     } finally {
       await ch.shutdown();
     }
-    _wipePeer(peer.deviceId, queueNotice: !notified);
   }
 
   // ---------------------------------------------------------- 客户端

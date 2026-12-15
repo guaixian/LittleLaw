@@ -17,13 +17,10 @@ import 'search_page.dart';
 import 'theme/glass_tokens.dart';
 import 'widgets/glass.dart';
 import 'widgets/app_icon.dart';
-import 'widgets/home_header.dart';
 import 'feature_pages.dart';
-import 'feature_store.dart';
-import 'quick_pair_page.dart';
 
-/// 桌面端外壳(Telegram Desktop 式):
-/// 会话栏(汉堡菜单+搜索+文件夹) | 聊天区,实色无悬浮面板。
+/// 桌面端外壳(桌面单独设计,不套手机首页):
+/// 窄导航栏 | 会话列表列(搜索+新建群聊) | 聊天区(+可选详情栏)。
 class AdaptiveHomeShell extends StatefulWidget {
   const AdaptiveHomeShell({super.key, this.visible = true});
 
@@ -43,8 +40,8 @@ class AdaptiveHomeShell extends StatefulWidget {
 class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
   int _tab = 0;
   double _paneWidth = 320; // 会话栏宽,可拖拽 280–420
-  bool _detailOpen = false; // 0=聊天 1=发现 2=联系人 3=设置(汉堡菜单)
-  int _folder = 0; // 文件夹过滤 0全部 1私聊 2群聊 3未读
+  bool _detailOpen = false;
+  // _tab:0=会话 1=发现 2=联系人 3=文件中心 4=收藏 5=剪贴板 6=设备中心 7=设置
   String? _activeKey; // 打开的会话(群 ID 或对方设备 ID)
 
   /// 搜索定位目标消息(requestDesktopChat 携带);传给 ChatPage 并
@@ -251,7 +248,7 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
           Tooltip(
             message: engine.identity.deviceName,
             child: InkWell(
-              onTap: () => _selectTab(3),
+              onTap: () => _selectTab(7),
               customBorder: const CircleBorder(),
               overlayColor: const WidgetStatePropertyAll(Colors.transparent),
               splashFactory: NoSplash.splashFactory,
@@ -273,13 +270,24 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             ),
           ),
           const SizedBox(height: 18),
-          item(0, Icons.home_outlined, L10n.t('nav.home')),
+          item(0, Icons.chat_bubble_outline_rounded, '会话'),
           const SizedBox(height: 6),
           item(1, Icons.explore_outlined, L10n.t('nav.discovery')),
           const SizedBox(height: 6),
           item(2, Icons.person_outline_rounded, L10n.t('nav.contacts')),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Container(width: 28, height: 0.5, color: p.separator),
+          ),
+          item(3, Icons.folder_outlined, '文件中心'),
+          const SizedBox(height: 6),
+          item(4, Icons.bookmark_border, '收藏'),
+          const SizedBox(height: 6),
+          item(5, Icons.content_paste_rounded, '剪贴板'),
+          const SizedBox(height: 6),
+          item(6, Icons.devices_other, '设备中心'),
           const Spacer(),
-          item(3, Icons.settings_outlined, L10n.t('nav.settings')),
+          item(7, Icons.settings_outlined, L10n.t('nav.settings')),
           const SizedBox(height: 14),
         ],
       ),
@@ -322,7 +330,23 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
         ),
         pane(
           3,
-          () => _standalonePane(p, child: const ProfilePage(embedded: true)),
+          () => _standalonePane(p, child: FileCenterPage(engine: engine)),
+        ),
+        pane(
+          4,
+          () => _standalonePane(p, child: FavoritesPage(engine: engine)),
+        ),
+        pane(
+          5,
+          () => _standalonePane(p, child: const ClipboardHistoryPage()),
+        ),
+        pane(
+          6,
+          () => _standalonePane(p, child: DeviceCenterPage(engine: engine)),
+        ),
+        pane(
+          7,
+          () => _standalonePane(p, child: ProfilePage(embedded: true, engine: engine)),
         ),
       ],
     );
@@ -446,7 +470,12 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
             alignment: Alignment.centerLeft,
             child: IconButton(
               tooltip: '返回聊天',
-              icon: AppIconTile(Icons.arrow_back_rounded, size: 32, circle: true, color: p.textMuted),
+              icon: AppIconTile(
+                Icons.arrow_back_rounded,
+                size: 32,
+                circle: true,
+                color: p.textMuted,
+              ),
               onPressed: () => _selectTab(0),
             ),
           ),
@@ -455,51 +484,6 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
                 child: child,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------ 汉堡菜单
-
-  /// Telegram Desktop 汉堡菜单:个人资料头 + 发现/联系人/设置/新建群。
-  void _hamburgerMenu(BuildContext anchorContext) {
-    final avatar = Avatars.imageOf(engine);
-    final sig = ProfilePrefs.signature.value;
-    showGlassPopover<void>(
-      context: context,
-      anchor: glassAnchorOf(anchorContext) ?? const Offset(16, 56),
-      builder: (_) => GlassPopoverMenu(
-        width: 260,
-        headerAvatar: avatar,
-        headerTitle: engine.identity.deviceName,
-        headerSubtitle: sig.isNotEmpty ? sig : '端到端加密 · 局域网私聊',
-        onHeaderTap: () => _selectTab(3),
-        actions: [
-          GlassMenuAction(
-            label: L10n.t('nav.discovery'),
-            icon: Icons.explore_outlined,
-            onTap: () => _selectTab(1),
-          ),
-          GlassMenuAction(
-            label: L10n.t('nav.contacts'),
-            icon: Icons.people_outline_rounded,
-            onTap: () => _selectTab(2),
-          ),
-          GlassMenuAction(
-            label: L10n.t('nav.settings'),
-            icon: Icons.settings_outlined,
-            onTap: () => _selectTab(3),
-          ),
-          GlassMenuAction(
-            label: L10n.t('devices.newGroup'),
-            icon: Icons.group_add_outlined,
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => GroupCreatePage(engine: engine),
               ),
             ),
           ),
@@ -554,51 +538,18 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
       final bp = Pins.isPinned(b.key) ? 0 : 1;
       return ap != bp ? ap.compareTo(bp) : b.atMs.compareTo(a.atMs);
     });
-    final counts = <int>[
-      entries.fold<int>(0, (a, e) => a + e.unread),
-      entries.where((e) => !e.isGroup).fold<int>(0, (a, e) => a + e.unread),
-      entries.where((e) => e.isGroup).fold<int>(0, (a, e) => a + e.unread),
-      entries.where((e) => e.unread > 0).length,
-    ];
-    final customFolders = FeatureStore.folders.value;
-    final visible = entries
-        .where((e) {
-          if (_folder >= 4) {
-            final idx = _folder - 4;
-            if (idx >= customFolders.length) return true;
-            return customFolders[idx].convKeys.contains(e.key);
-          }
-          return switch (_folder) {
-            1 => !e.isGroup,
-            2 => e.isGroup,
-            3 => e.unread > 0,
-            _ => true,
-          };
-        })
-        .toList();
+    final visible = entries;
 
     return Container(
       color: p.isDark ? p.cardTop : Colors.white.withValues(alpha: 0.72),
       child: CustomScrollView(
         slivers: [
-          // 汉堡菜单 + 搜索胶囊。
+          // 顶部:搜索胶囊 + 新建群聊(桌面列头,不放手机首页那套)。
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 10, 12, 4),
+              padding: const EdgeInsets.fromLTRB(12, 12, 8, 8),
               child: Row(
                 children: [
-                  Builder(
-                    builder: (btnContext) => IconButton(
-                      tooltip: '菜单',
-                      icon: AppIconTile(
-                        Icons.menu_rounded,
-                        size: 32,
-                        circle: true,
-                        color: p.textMuted,
-                      ),
-                      onPressed: () => _hamburgerMenu(btnContext),
-                    ),
-                  ),
                   Expanded(
                     child: GestureDetector(
                       onTap: _openSearch,
@@ -629,67 +580,52 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
                       ),
                     ),
                   ),
+                  IconButton(
+                    tooltip: '新建群聊',
+                    icon: AppIconTile(
+                      Icons.group_add_outlined,
+                      size: 32,
+                      circle: true,
+                      color: p.textMuted,
+                    ),
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => GroupCreatePage(engine: engine),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
-          // 个人卡 + 快捷功能(与移动首页同构,紧凑版)。
-          SliverToBoxAdapter(
-            child: HomeProfileCard(
-              engine: engine,
-              compact: true,
-              onTap: () => _selectTab(3),
-              onScan: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => QuickPairPage(engine: engine),
-                ),
-              ),
-              onSearch: _openSearch,
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: HomeQuickGrid(actions: _quickActions(), compact: true),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
-              child: Text(
-                '最近会话',
-                style: GlassText.label(
-                  p,
-                ).copyWith(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          SliverToBoxAdapter(child: _folderBar(p, counts)),
           if (visible.isEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 36),
                 child: EmptyState(
-                icon: Icons.chat_bubble_outline_rounded,
-                title: '还没有会话',
-                message: '发现附近的设备配对,或从联系人打开会话',
-                action: Wrap(
-                  spacing: GlassSpace.md,
-                  runSpacing: GlassSpace.sm,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    GlassButton(
-                      label: '发现设备',
-                      icon: Icons.explore_outlined,
-                      height: 40,
-                      onPressed: () => _selectTab(1),
-                    ),
-                    GlassButton(
-                      label: '联系人',
-                      icon: Icons.people_outline_rounded,
-                      kind: GlassButtonKind.secondary,
-                      height: 40,
-                      onPressed: () => _selectTab(2),
-                    ),
-                  ],
-                ),
+                  icon: Icons.chat_bubble_outline_rounded,
+                  title: '还没有会话',
+                  message: '发现附近的设备配对,或从联系人打开会话',
+                  action: Wrap(
+                    spacing: GlassSpace.md,
+                    runSpacing: GlassSpace.sm,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      GlassButton(
+                        label: '发现设备',
+                        icon: Icons.explore_outlined,
+                        height: 40,
+                        onPressed: () => _selectTab(1),
+                      ),
+                      GlassButton(
+                        label: '联系人',
+                        icon: Icons.people_outline_rounded,
+                        kind: GlassButtonKind.secondary,
+                        height: 40,
+                        onPressed: () => _selectTab(2),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             )
@@ -706,131 +642,6 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               ),
             ),
         ],
-      ),
-    );
-  }
-
-  List<HomeQuickAction> _quickActions() {
-    void push(Widget page) => Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => page));
-    return [
-      HomeQuickAction(
-        icon: Icons.group_add_outlined,
-        label: '新建群聊',
-        color: const Color(0xFF9B5DE5),
-        onTap: () => push(GroupCreatePage(engine: engine)),
-      ),
-      HomeQuickAction(
-        icon: Icons.folder_outlined,
-        label: '文件中心',
-        color: const Color(0xFFF5A623),
-        onTap: () => push(FileCenterPage(engine: engine)),
-      ),
-      HomeQuickAction(
-        icon: Icons.bookmark_border,
-        label: '收藏',
-        color: const Color(0xFFFF9500),
-        onTap: () => push(FavoritesPage(engine: engine)),
-      ),
-      HomeQuickAction(
-        icon: Icons.content_paste_rounded,
-        label: '剪贴板',
-        color: const Color(0xFF5AC8FA),
-        onTap: () => push(const ClipboardHistoryPage()),
-      ),
-      HomeQuickAction(
-        icon: Icons.devices_other,
-        label: '设备中心',
-        color: const Color(0xFF0EBB9C),
-        onTap: () => push(DeviceCenterPage(engine: engine)),
-      ),
-    ];
-  }
-
-  Widget _folderBar(GlassPalette p, List<int> counts) {
-    final labels = [
-      '全部',
-      '私聊',
-      '群聊',
-      '未读',
-      for (final f in FeatureStore.folders.value) f.name,
-    ];
-    final folderIcons = [
-      Icons.inbox_outlined,
-      Icons.person_outline_rounded,
-      Icons.groups_outlined,
-      Icons.mark_chat_unread_outlined,
-      for (final _ in FeatureStore.folders.value) Icons.folder_outlined,
-    ];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            for (var i = 0; i < labels.length; i++) ...[
-              GestureDetector(
-                onTap: () => setState(() => _folder = i),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _folder == i ? p.accentTint : Colors.transparent,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      AppGlyph(
-                        folderIcons[i],
-                        size: 14,
-                        color: _folder == i ? p.accent : p.textMuted,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        labels[i],
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: _folder == i
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: _folder == i ? p.accent : p.textSecondary,
-                        ),
-                      ),
-                      if (i < counts.length && counts[i] > 0) ...[
-                        const SizedBox(width: 5),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: _folder == i
-                                ? p.accent
-                                : p.textMuted.withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${counts[i]}',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 4),
-            ],
-          ],
-        ),
       ),
     );
   }
@@ -1030,7 +841,25 @@ class _AdaptiveHomeShellState extends State<AdaptiveHomeShell> {
               GlassMenuAction(
                 label: L10n.t('group.leave'),
                 icon: Icons.logout_outlined,
-                onTap: () {
+                onTap: () async {
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      title: Text(L10n.t('group.leave')),
+                      content: Text('退出群聊「${e.title}」?'),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                          child: const Text('取消'),
+                        ),
+                        FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(true),
+                          child: const Text('退出'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true || !mounted) return;
                   engine.leaveGroup(e.key);
                   if (_activeKey == e.key) {
                     setState(() {

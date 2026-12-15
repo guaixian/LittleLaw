@@ -504,6 +504,9 @@ class Store {
            token=excluded.token,
            device_model=excluded.device_model,
            is_self=CASE WHEN excluded.is_self=1 THEN 1 ELSE peers.is_self END,
+           paired_at_ms=excluded.paired_at_ms,
+           last_host=COALESCE(excluded.last_host, peers.last_host),
+           last_port=COALESCE(excluded.last_port, peers.last_port),
            cert_der=CASE WHEN excluded.cert_der='' THEN peers.cert_der ELSE excluded.cert_der END''',
       [
         p.deviceId,
@@ -522,6 +525,10 @@ class Store {
         p.certDerBase64,
       ],
     );
+    // 重新配对成功 = 旧解绑通知作废。否则链路一建立,session-up 补发
+    // 会把旧 unpairNotice 发给刚重新配对的对方,对方当场又被解除
+    // (电脑显示已解除、联系人消失,手机却留着不在线的联系人)。
+    _db.execute('DELETE FROM unpair_outbox WHERE device_id=?', [p.deviceId]);
   }
 
   /// 标记/取消"我的设备"(只改标记,不动信任关系)。

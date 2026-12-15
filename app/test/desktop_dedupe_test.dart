@@ -8,7 +8,7 @@ import 'package:littlelaw_core/littlelaw_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
-  testWidgets('桌面 Telegram 式:会话栏+汉堡菜单,内嵌页无双标题/身份卡', (tester) async {
+  testWidgets('桌面单独设计:窄导航栏+会话列,无手机首页结构', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -31,15 +31,16 @@ void main() {
       expect(find.text('还没有会话'), findsOneWidget);
       expect(find.text(L10n.t('devices.nearby')), findsNothing);
       expect(find.text(L10n.t('devices.paired')), findsNothing);
-      // 汉堡菜单 + 搜索胶囊各一份,左侧导航栏常驻。
-      expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.search_rounded), findsNWidgets(2));
+      // 无汉堡菜单/个人卡/快捷行/最近会话标题,搜索胶囊一份,导航栏常驻。
+      expect(find.byIcon(Icons.menu_rounded), findsNothing);
+      expect(find.text('最近会话'), findsNothing);
+      expect(find.byIcon(Icons.search_rounded), findsOneWidget);
+      expect(find.byTooltip('文件中心'), findsOneWidget);
+      expect(find.byTooltip('新建群聊'), findsOneWidget);
       expect(find.byIcon(Icons.settings_outlined), findsOneWidget); // 左侧导航栏
 
-      // 发现页:经汉堡菜单进入,标题只出现一次,无身份卡指纹。
-      await tester.tap(find.byIcon(Icons.menu_rounded));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text(L10n.t('nav.discovery')).last);
+      // 发现页:经左侧导航栏进入,标题只出现一次,无身份卡指纹。
+      await tester.tap(find.byTooltip(L10n.t('nav.discovery')));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text(L10n.t('nav.discovery')), findsOneWidget);
       expect(find.text(engine.identity.fingerprint), findsNothing);
@@ -47,12 +48,8 @@ void main() {
       expect(find.byIcon(Icons.add_rounded), findsOneWidget);
       expect(find.byIcon(Icons.search_rounded), findsNothing);
 
-      // 联系人页:返回聊天后经汉堡菜单进入。
-      await tester.tap(find.byTooltip('返回聊天'));
-      await tester.pump();
-      await tester.tap(find.byIcon(Icons.menu_rounded));
-      await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.text(L10n.t('nav.contacts')).last);
+      // 联系人页:经左侧导航栏进入。
+      await tester.tap(find.byTooltip(L10n.t('nav.contacts')));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('还没有联系人'), findsOneWidget);
     } finally {
