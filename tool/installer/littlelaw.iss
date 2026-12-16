@@ -9,7 +9,7 @@
 AppId={{B3E0A62C-61C5-4E6A-9A2F-7D9E44D8C101}
 AppName=LittleLaw
 AppVersion={#AppVersion}
-AppPublisher=guaixian
+AppPublisher=oulanxian
 DefaultDirName={autopf}\LittleLaw
 DefaultGroupName=LittleLaw
 OutputDir=..\..\app\build\windows-installer
