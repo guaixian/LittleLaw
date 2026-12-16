@@ -47,7 +47,7 @@ class UpdateCheckResult {
 }
 
 class Updater {
-  static const repo = 'guaixian/LittleLaw';
+  static const repo = 'oulanxian/LittleLaw';
   static const _api = 'https://api.github.com/repos/$repo/releases/latest';
 
   static const _channel = MethodChannel('dev.littlelaw/share');

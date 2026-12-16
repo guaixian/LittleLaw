@@ -23,7 +23,7 @@ Version: ${VERSION}
 Section: net
 Priority: optional
 Architecture: amd64
-Maintainer: guaixian
+Maintainer: oulanxian
 Depends: libgtk-3-0, libmpv1 | libmpv2
 Description: LittleLaw - NoServer 局域网端到端加密多端通讯
  聊天、剪贴板、文件传输,WebRTC 跨网互联,全程端到端加密。
