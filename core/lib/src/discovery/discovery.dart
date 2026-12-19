@@ -56,7 +56,9 @@ class DiscoveryService {
   /// 身份的时间戳必须递增"抑制,在线状态仍由本机 lastSeen + TTL 判定。
 
   final Identity identity;
-  final int grpcPort;
+  /// gRPC 监听端口。引擎自愈重启监听后端口可能变化,必须同步更新,
+  /// 否则宣告仍指向已失效的旧端口(对端连接被拒)。
+  int grpcPort;
   final int discoveryPort;
   final String multicastGroup;
   final Duration announceInterval;

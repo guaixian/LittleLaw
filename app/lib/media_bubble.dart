@@ -664,6 +664,7 @@ class FileCardBubble extends StatelessWidget {
     this.state = FileTransferState.done,
     this.progress = 0,
     this.speedLabel,
+    this.errorLabel,
     this.paused = false,
     this.mine = false,
     this.onTap,
@@ -683,6 +684,9 @@ class FileCardBubble extends StatelessWidget {
 
   /// 如 '2.3 MB/s',transferring 时拼到状态文案后。
   final String? speedLabel;
+
+  /// failed 时的明确失败原因(中继停滞/对方不可达等),显示在状态行下方。
+  final String? errorLabel;
 
   /// transferring 且已暂停:按钮变继续、文案变「已暂停」。
   final bool paused;
@@ -812,6 +816,21 @@ class FileCardBubble extends StatelessWidget {
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
+                    if (state == FileTransferState.failed &&
+                        errorLabel != null &&
+                        errorLabel!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        errorLabel!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.35,
+                          color: mine ? p.onBubbleMine : p.critical,
+                        ),
+                      ),
+                    ],
                     if (transferring) ...[
                       const SizedBox(height: 6),
                       LinearProgressIndicator(

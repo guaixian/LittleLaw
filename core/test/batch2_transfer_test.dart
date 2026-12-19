@@ -14,7 +14,10 @@ class _CapturingSync extends SyncEngine {
   final sent = <(String, pb.Envelope)>[];
 
   @override
-  void sendEnvelope(String peerId, pb.Envelope env) => sent.add((peerId, env));
+  bool sendEnvelope(String peerId, pb.Envelope env) {
+    sent.add((peerId, env));
+    return true;
+  }
 
   List<pb.FileData> framesFor(String peerId) => [
     for (final (p, e) in sent)
@@ -236,9 +239,10 @@ void main() {
   });
 
   group('P0-9 信封供源按 (peerId, fileId) 隔离', () {
-    // 5MiB > 4MiB ACK 窗口:供源循环会停在背压等待,便于观察隔离。
+    // 5MiB > 1MiB ACK 窗口:供源循环会停在背压等待,便于观察隔离。
+    // 窗口 1MiB、帧 48KiB:发满 22 帧(1056KiB)后停在背压等待。
     const total = 5 * 1024 * 1024;
-    const windowFrames = 4 * 1024 * 1024 ~/ (64 * 1024); // 64
+    const windowFrames = 22;
 
     Future<List<int>> seedSource(String fileId) async {
       final bytes = List<int>.generate(

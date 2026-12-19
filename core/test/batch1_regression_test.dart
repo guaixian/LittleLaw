@@ -13,7 +13,10 @@ class _CapturingSync extends SyncEngine {
   final envelopes = <pb.Envelope>[];
 
   @override
-  void sendEnvelope(String peerId, pb.Envelope env) => envelopes.add(env);
+  bool sendEnvelope(String peerId, pb.Envelope env) {
+    envelopes.add(env);
+    return true;
+  }
 }
 
 Peer _peer(String id, {bool isSelf = false}) => Peer(

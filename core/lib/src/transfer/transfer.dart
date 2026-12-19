@@ -68,6 +68,9 @@ class TransferManager extends pbg.TransferServiceBase {
     this.chunkSize = 1 << 20, // 1 MiB
     this.autoAcceptFiles = true,
     this.vault,
+    this.envelopeStallTimeout = const Duration(seconds: 30),
+    this.envelopeMaxRetries = 3,
+    this.envelopeRetryDelay = const Duration(seconds: 2),
   });
 
   final Identity identity;
@@ -81,15 +84,29 @@ class TransferManager extends pbg.TransferServiceBase {
   /// 单帧大小(gRPC 数据面)。
   final int chunkSize;
 
-  /// 信封式数据面单帧(WebRTC DataChannel 安全尺寸)。
-  static const envelopeChunkSize = 64 * 1024;
+  /// 信封式数据面单帧数据量。必须给 Envelope/FileData 的 protobuf
+  /// 开销(fileId、信封 id、偏移等约百字节)留余量:整帧须小于
+  /// WebRTC DataChannel 常见的 64KiB 消息上限。旧值数据恰好 64KiB,
+  /// 加开销后整帧超限,在部分平台(iOS/Chrome 系 libwebrtc)会被
+  /// 静默丢弃甚至关闭通道——表现为"中继传输后直接失败"。
+  static const envelopeChunkSize = 48 * 1024;
+
+  /// 信封路停滞判定:无数据超过此时长即断点重发拉取请求。
+  final Duration envelopeStallTimeout;
+
+  /// 信封路停滞/未投递时自动重试次数(断点续传,不从头来)。
+  final int envelopeMaxRetries;
+
+  /// 信封路重试间隔(等链路恢复/对端重连)。
+  final Duration envelopeRetryDelay;
 
   /// 接收侧单帧上限:防恶意/畸形对端用巨帧撑爆内存。gRPC 发送侧
-  /// chunkSize 为 1MiB,留 4 倍余量;信封发送侧 64KiB,留 1 倍余量。
+  /// chunkSize 为 1MiB,留 4 倍余量;信封发送侧 48KiB,留余量且
+  /// 兼容旧端 64KiB 数据帧。
   /// 累计字节另以消息声明的 fileSize 为准校验(见 _checkIncomingFrame),
   /// 不设绝对大小上限——任意文件传输,大文件合法。
   static const _maxGrpcFrameBytes = 4 * 1024 * 1024;
-  static const _maxEnvelopeFrameBytes = envelopeChunkSize * 2;
+  static const _maxEnvelopeFrameBytes = 128 * 1024;
 
   /// 收到文件消息是否自动开始拉取(false 则由 UI 调 [receiveFile])。
   bool autoAcceptFiles;
@@ -114,9 +131,10 @@ class TransferManager extends pbg.TransferServiceBase {
   final _envelopeData = <String, StreamController<pb.FileData>>{};
 
   /// 窗口背压:发送侧等待 ACK 状态(在途未确认字节上限)。
-  /// 4MB:旧值 8 帧×64KB=512KB 在跨网/中继链路上严重限制吞吐
-  /// (实测回环也只有 1.5MB/s);放大窗口让长 RTT 链路也能跑满。
-  static const _ackWindowBytes = 4 * 1024 * 1024;
+  /// 1MiB:旧值 512KB 在跨网/中继链路上限制吞吐;但 4MiB 一次性
+  /// 灌入 WebRTC DataChannel 原生发送缓冲,慢中继下易溢出丢帧/断通道。
+  /// 1MiB 在长 RTT 下仍可跑出可观吞吐,且缓冲压力可控。
+  static const _ackWindowBytes = 1 * 1024 * 1024;
 
   /// 供源状态键:(peerId, fileId)。群多成员同时拉同一文件时各供源
   /// 循环独立,互不取代、ACK 不串话。peerId 为 UUID 不含 '|',拼接
@@ -551,6 +569,7 @@ class TransferManager extends pbg.TransferServiceBase {
       selfCertPem: identity.certPem,
     );
     IOSink? sink;
+    var received = offset;
     try {
       final client = pbg.TransferServiceClient(ch.channel);
       // 不设整体超时:大文件 + 慢链路会整体失败(30min 上限对 4GB@慢速
@@ -573,7 +592,6 @@ class TransferManager extends pbg.TransferServiceBase {
           );
 
       sink = partFile.openWrite(mode: FileMode.append);
-      var received = offset;
       await for (final chunk in stream) {
         if (_cancelled.contains(fileId)) {
           throw _TransferCancelled();
@@ -656,24 +674,22 @@ class TransferManager extends pbg.TransferServiceBase {
         await _fallbackToEnvelope(peerId, msg, e);
         return;
       }
-      _fail(msg, peerId, e.toString());
+      _fail(msg, peerId, e.toString(), doneBytes: received);
     } finally {
       _cancelled.remove(fileId);
       await ch.shutdown();
     }
   }
 
-  /// gRPC 拉取失败后的信封式回退(活链路存在才有意义)。
+  /// gRPC 拉取失败后的信封式回退。即使此刻无活链路也进信封路重试:
+  /// 链路可能正在恢复,信封路会以断点重发拉取请求,最终失败时
+  /// 错误里同时带直连与中继两段原因,不再只剩一句"传输失败"。
   Future<void> _fallbackToEnvelope(
     String peerId,
     Message msg,
     Object cause,
   ) async {
-    if (!sync.isOnline(peerId)) {
-      _fail(msg, peerId, 'gRPC 不可达($cause),且无活链路可回退');
-      return;
-    }
-    await _doReceiveViaEnvelope(peerId, msg);
+    await _doReceiveViaEnvelope(peerId, msg, directCause: cause);
   }
 
   /// 是否传输层可达性错误(回退信封式的依据)。
@@ -705,7 +721,16 @@ class TransferManager extends pbg.TransferServiceBase {
   // ---------------------------------------------------- 信封式数据面
 
   /// 经任意已建立的信封链路(WebRTC 等)拉取文件。断点续传同 gRPC 路径。
-  Future<void> _doReceiveViaEnvelope(String peerId, Message msg) async {
+  ///
+  /// 停滞自愈:拉取请求未投递(无活链路,文件帧不走离线邮箱)、
+  /// [envelopeStallTimeout] 无数据、帧偏移错乱时,以新 attempt 从已收
+  /// 偏移重发拉取请求,最多 [envelopeMaxRetries] 次。旧版任一环节
+  /// 静默丢帧就干等 30s 后直接失败,且错误不回显 UI。
+  Future<void> _doReceiveViaEnvelope(
+    String peerId,
+    Message msg, {
+    Object? directCause,
+  }) async {
     final fileId = msg.fileId!;
     if (_purgedFileIds.contains(fileId)) return;
     final partPath = '$inboxDir/${_sanitize(fileId)}.part';
@@ -715,84 +740,129 @@ class TransferManager extends pbg.TransferServiceBase {
     if (!await _checkDeclaredSize(msg, peerId, partFile, offset)) return;
 
     store.updateFileState(msg.msgId, Message.fileStateTransferring);
-    final dataStream = StreamController<pb.FileData>();
+    // broadcast:停滞重试时可重新 listen(单订阅流超时取消后不可再听);
+    // 重试间隙到达的帧会被丢弃,但重发拉取请求会从已收偏移补齐。
+    final dataStream = StreamController<pb.FileData>.broadcast();
     _envelopeData[fileId] = dataStream;
-    final myAttempt = _nextAttempt(fileId);
 
     IOSink? sink;
+    var received = offset;
+    String describe(Object e) =>
+        directCause == null ? e.toString() : '直连失败($directCause);中继回退失败:$e';
     try {
       sink = partFile.openWrite(mode: FileMode.append);
-      // 发送拉取请求(attempt 让发送侧终止旧循环,接收侧丢弃旧帧)。
-      sync.sendEnvelope(
-        peerId,
-        pb.Envelope(
-          id: const Uuid().v4(),
-          fileFetch: pb.FileFetchRequest(
-            fileId: fileId,
-            offset: Int64(offset),
-            attempt: myAttempt,
-          ),
-        ),
-      );
-
-      var received = offset;
       var gotLast = false;
-      // 30 秒无数据视为停滞失败(.part 保留,可重试续传)。
-      await for (final frame in dataStream.stream.timeout(
-        const Duration(seconds: 30),
-      )) {
-        if (_cancelled.contains(fileId)) throw _TransferCancelled();
-        // 旧 attempt 的迟到帧直接丢弃(重试竞态下交错必偏移错乱)。
-        // attempt==0 保留兼容:旧端不认识 attempt 字段,回复帧恒为 0,
-        // 拒绝会断新旧互通;其风险由来源 peer 校验+帧偏移连续+
-        // 声明大小上限兜底。
-        if (frame.attempt != 0 && frame.attempt != myAttempt) continue;
-        if (frame.offset.toInt() != received) {
-          throw StateError('帧偏移错乱: 期望 $received, 收到 ${frame.offset}');
-        }
-        _checkIncomingFrame(
-          frameBytes: frame.data.length,
-          received: received,
-          declared: msg.fileSize,
-          maxFrameBytes: _maxEnvelopeFrameBytes,
-        );
-        sink.add(frame.data);
-        received += frame.data.length;
-        if (frame.last) gotLast = true;
-        // 数据帧回执(窗口背压):回报已落盘偏移。
-        sync.sendEnvelope(
-          peerId,
-          pb.Envelope(
-            id: const Uuid().v4(),
-            fileDataAck: pb.FileDataAck(
-              fileId: fileId,
-              ackedOffset: Int64(received),
-              attempt: myAttempt,
+      var retries = 0;
+      while (!gotLast) {
+        final myAttempt = _nextAttempt(fileId);
+        try {
+          // 发送拉取请求(attempt 让发送侧终止旧循环,接收侧丢弃旧帧)。
+          final delivered = sync.sendEnvelope(
+            peerId,
+            pb.Envelope(
+              id: const Uuid().v4(),
+              fileFetch: pb.FileFetchRequest(
+                fileId: fileId,
+                offset: Int64(received),
+                attempt: myAttempt,
+              ),
             ),
-          ),
-        );
-        _emit(
-          TransferProgress(
-            fileId: fileId,
-            msgId: msg.msgId,
-            peerId: peerId,
-            fileName: msg.fileName ?? fileId,
-            totalBytes: msg.fileSize ?? 0,
-            doneBytes: received,
-            direction: TransferProgress.directionReceive,
-            state: TransferProgress.stateRunning,
-            via: 'envelope',
-          ),
-        );
-        // 已收满声明大小即收尾,不必等 last 帧(发送侧漏标 last 时
-        // 不必干等 30s 超时;整包 SHA 仍做最终校验)。
-        final declared = msg.fileSize;
-        if (frame.last || (declared != null && received == declared)) {
-          gotLast = true;
-          break;
+          );
+          if (!delivered) {
+            throw _EnvelopeStall('拉取请求未投递(无活链路,文件帧不走离线邮箱)');
+          }
+          await for (final frame in dataStream.stream.timeout(
+            envelopeStallTimeout,
+          )) {
+            if (_cancelled.contains(fileId)) throw _TransferCancelled();
+            // 旧 attempt 的迟到帧直接丢弃(重试竞态下交错必偏移错乱)。
+            // attempt==0 保留兼容:旧端不认识 attempt 字段,回复帧恒为 0,
+            // 拒绝会断新旧互通;其风险由来源 peer 校验+帧偏移连续+
+            // 声明大小上限兜底。
+            if (frame.attempt != 0 && frame.attempt != myAttempt) continue;
+            final frameOffset = frame.offset.toInt();
+            // 已收过的重复帧(重试后旧循环补发)跳过,不误判错乱。
+            if (frameOffset + frame.data.length <= received) {
+              final declared = msg.fileSize;
+              if (frame.last && declared != null && received == declared) {
+                gotLast = true;
+                break;
+              }
+              continue;
+            }
+            if (frameOffset != received) {
+              throw _EnvelopeStall('帧偏移错乱: 期望 $received, 收到 $frameOffset');
+            }
+            _checkIncomingFrame(
+              frameBytes: frame.data.length,
+              received: received,
+              declared: msg.fileSize,
+              maxFrameBytes: _maxEnvelopeFrameBytes,
+            );
+            sink.add(frame.data);
+            received += frame.data.length;
+            if (frame.last) gotLast = true;
+            // 数据帧回执(窗口背压):回报已落盘偏移。ACK 未投递不
+            // 立即失败——发送侧停滞后本端会以新 attempt 重发拉取。
+            sync.sendEnvelope(
+              peerId,
+              pb.Envelope(
+                id: const Uuid().v4(),
+                fileDataAck: pb.FileDataAck(
+                  fileId: fileId,
+                  ackedOffset: Int64(received),
+                  attempt: myAttempt,
+                ),
+              ),
+            );
+            _emit(
+              TransferProgress(
+                fileId: fileId,
+                msgId: msg.msgId,
+                peerId: peerId,
+                fileName: msg.fileName ?? fileId,
+                totalBytes: msg.fileSize ?? 0,
+                doneBytes: received,
+                direction: TransferProgress.directionReceive,
+                state: TransferProgress.stateRunning,
+                via: 'envelope',
+              ),
+            );
+            // 已收满声明大小即收尾,不必等 last 帧(发送侧漏标 last 时
+            // 不必干等超时;整包 SHA 仍做最终校验)。
+            final declared = msg.fileSize;
+            if (frame.last || (declared != null && received == declared)) {
+              gotLast = true;
+              break;
+            }
+          }
+          if (!gotLast) throw _EnvelopeStall('传输中断,未收到结束帧');
+        } on _TransferCancelled {
+          rethrow;
+        } catch (e) {
+          final stall = e is TimeoutException
+              ? _EnvelopeStall(
+                  '${envelopeStallTimeout.inMilliseconds >= 1000 ? '${envelopeStallTimeout.inSeconds}秒' : '${envelopeStallTimeout.inMilliseconds}毫秒'}无数据(链路停滞或对端未供源)',
+                )
+              : e;
+          if (stall is! _EnvelopeStall) rethrow;
+          if (_cancelled.contains(fileId)) throw _TransferCancelled();
+          if (retries >= envelopeMaxRetries) {
+            throw StateError(
+              '中继传输失败:$stall;已自动重试 $retries 次仍未恢复'
+              '(已收 $received/${msg.fileSize ?? '?'} 字节,断点保留可重试);'
+              '请确认对方在线、app 在前台且本地网络权限已开',
+            );
+          }
+          retries++;
+          print(
+            'LittleLaw envelope transfer stall file=$fileId peer=$peerId '
+            'received=$received retry=$retries/$envelopeMaxRetries: $stall',
+          );
+          await Future<void>.delayed(envelopeRetryDelay);
+          if (_cancelled.contains(fileId)) throw _TransferCancelled();
         }
       }
-      if (!gotLast) throw StateError('传输中断,未收到结束帧');
       await sink.flush();
       await sink.close();
       sink = null;
@@ -805,7 +875,7 @@ class TransferManager extends pbg.TransferServiceBase {
         _fail(
           msg,
           peerId,
-          '接收字节数与声明不符: $received != $declared',
+          describe('接收字节数与声明不符: $received != $declared'),
           doneBytes: received,
         );
         return;
@@ -814,7 +884,7 @@ class TransferManager extends pbg.TransferServiceBase {
       final expected = msg.fileSha256;
       if (expected != null && expected.isNotEmpty && digest != expected) {
         await partFile.delete();
-        _fail(msg, peerId, 'sha256 mismatch');
+        _fail(msg, peerId, describe('sha256 mismatch'), doneBytes: received);
         return;
       }
       await _finishReceive(partFile, finalPath, msg, peerId, received);
@@ -823,7 +893,7 @@ class TransferManager extends pbg.TransferServiceBase {
       store.updateFileState(msg.msgId, Message.fileStatePending);
     } catch (e) {
       await sink?.close();
-      _fail(msg, peerId, e.toString());
+      _fail(msg, peerId, describe(e), doneBytes: received);
     } finally {
       _envelopeData.remove(fileId);
       unawaited(dataStream.close());
@@ -864,12 +934,21 @@ class TransferManager extends pbg.TransferServiceBase {
 
     final rawPath = _sendSources[req.fileId] ?? _findSentFile(req.fileId);
     if (rawPath == null) {
+      // 源文件不在本机:接收方会停滞重试后明确失败,此处留日志定位。
+      print(
+        'LittleLaw envelope serve: source not found '
+        'file=${req.fileId} peer=${req.peerId}',
+      );
       _clearServeState(key, gen);
       return;
     }
     final path = await _plaintextFor(rawPath);
     final file = File(path);
     if (!await file.exists()) {
+      print(
+        'LittleLaw envelope serve: source file missing '
+        'file=${req.fileId} peer=${req.peerId} path=$path',
+      );
       _clearServeState(key, gen);
       return;
     }
@@ -901,7 +980,14 @@ class TransferManager extends pbg.TransferServiceBase {
             const Duration(seconds: 30),
             onTimeout: () => timedOut = true,
           );
-          if (timedOut) return; // 对端停滞:中止(.part 保留,可续传)
+          if (timedOut) {
+            // 对端停滞:中止(.part 保留,接收方会断点重发拉取请求)。
+            print(
+              'LittleLaw envelope serve: ack timeout '
+              'file=${req.fileId} peer=${req.peerId} offset=$offset',
+            );
+            return;
+          }
         }
         if (shouldStop()) return;
         final end = (offset + envelopeChunkSize > total)
@@ -913,7 +999,7 @@ class TransferManager extends pbg.TransferServiceBase {
         // 不发假 last 帧诱使其删掉 .part。
         if (chunk.isEmpty) break;
         final actualEnd = offset + chunk.length;
-        sync.sendEnvelope(
+        final delivered = sync.sendEnvelope(
           req.peerId,
           pb.Envelope(
             id: const Uuid().v4(),
@@ -926,6 +1012,15 @@ class TransferManager extends pbg.TransferServiceBase {
             ),
           ),
         );
+        if (!delivered) {
+          // 无活链路:继续发只会把帧灌进虚空并等 ACK 超时。
+          // 立即中止,接收方停滞重试会在链路恢复后重新拉取。
+          print(
+            'LittleLaw envelope serve: frame not delivered '
+            'file=${req.fileId} peer=${req.peerId} offset=$offset',
+          );
+          return;
+        }
         offset = actualEnd;
       }
       // 零字节文件 / offset>=total:补发空 last 帧收尾。
@@ -1208,3 +1303,11 @@ class TransferManager extends pbg.TransferServiceBase {
 }
 
 class _TransferCancelled implements Exception {}
+
+/// 信封路可重试停滞(未投递/无数据/偏移错乱):断点重发拉取请求。
+class _EnvelopeStall implements Exception {
+  _EnvelopeStall(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}

@@ -393,9 +393,17 @@ class _ChatPageState extends State<ChatPage> {
           _transfers[p.msgId] = p;
           if (terminal) {
             _messages = _reloadWindow();
-            _transfers.remove(p.msgId);
+            // 失败条目保留:error 原因要展示在气泡上(旧版终态即删,
+            // 用户只看到一句"传输失败",无从判断是中继停滞还是对方离线)。
+            if (p.state != TransferProgress.stateFailed) {
+              _transfers.remove(p.msgId);
+            }
           }
         });
+        if (p.state == TransferProgress.stateFailed &&
+            (p.error?.isNotEmpty ?? false)) {
+          showToast('文件传输失败:${p.error}', type: ToastType.error);
+        }
       }),
     );
 
@@ -3957,13 +3965,25 @@ class _MessageBubble extends StatelessWidget {
                       ),
                     ),
                   if (message.fileState == Message.fileStateFailed)
-                    const Positioned.fill(
+                    Positioned.fill(
                       child: ColoredBox(
                         color: Colors.black38,
                         child: Center(
-                          child: Text(
-                            '传输失败',
-                            style: TextStyle(color: Colors.white),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Text(
+                              (progress?.error?.isNotEmpty ?? false)
+                                  ? '传输失败\n${progress!.error}'
+                                  : '传输失败',
+                              textAlign: TextAlign.center,
+                              maxLines: 5,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12.5,
+                                height: 1.4,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -4044,6 +4064,7 @@ class _MessageBubble extends StatelessWidget {
                 ? progress!.doneBytes / progress!.totalBytes
                 : 0,
             speedLabel: progress?.via == 'envelope' ? '中继传输' : null,
+            errorLabel: progress?.error,
             mine: mine,
             onTap: onTap,
             onRetry: onResend,
