@@ -102,6 +102,7 @@ class LittleLawEngine {
     required this.transfer,
     required this.grpcPort,
     required Server server,
+    required this.requestedGrpcPort,
     required this.dataDir,
   }) : _server = server;
 
@@ -114,9 +115,18 @@ class LittleLawEngine {
   final PairingManager pairing;
   final SyncEngine sync;
   final TransferManager transfer;
-  final int grpcPort;
+
+  /// 当前实际监听端口。监听自愈重启后可能变化,发现宣告与配对
+  /// myInfo 必须同步到这个值,不能继续广播旧端口。
+  int grpcPort;
+
+  /// 启动时请求的端口(正式部署为固定 47520,测试为 0)。
+  final int requestedGrpcPort;
   final String dataDir;
-  final Server _server;
+  Server _server;
+  bool _disposed = false;
+  Future<bool>? _listenerRecovery;
+  Timer? _listenerWatchdog;
 
   /// 可选的中转服务器客户端(配置了 rendezvousUrl 才存在)。
   RendezvousClient? rendezvous;
@@ -179,15 +189,32 @@ class LittleLawEngine {
         vault: vault,
       );
 
-      try {
-        server = await serveEngine(
-          identity: identity,
-          services: [pairing, sync, transfer],
-          port: grpcPort,
+      // 固定端口绑定失败先短暂重试:旧进程/旧引擎刚退出时端口可能
+      // 还在释放,一失败就退化随机端口会让对端缓存的固定端口失效,
+      // 也掩盖真实绑定错误。重试仍失败才退化系统分配端口。
+      Object? bindError;
+      for (var attempt = 0; attempt < 3 && server == null; attempt++) {
+        try {
+          server = await serveEngine(
+            identity: identity,
+            services: [pairing, sync, transfer],
+            port: grpcPort,
+          );
+        } on SocketException catch (e) {
+          bindError = e;
+          if (grpcPort == 0) rethrow;
+          if (attempt < 2) {
+            await Future<void>.delayed(
+              Duration(milliseconds: 300 * (attempt + 1)),
+            );
+          }
+        }
+      }
+      if (server == null) {
+        print(
+          'LittleLaw gRPC bind $grpcPort failed ($bindError), '
+          'falling back to ephemeral port',
         );
-      } on SocketException {
-        // 固定端口被占用(如同机第二个实例):退化为系统分配端口。
-        // 发现报文携带实际端口,不影响互通。
         server = await serveEngine(
           identity: identity,
           services: [pairing, sync, transfer],
@@ -216,6 +243,7 @@ class LittleLawEngine {
         transfer: transfer,
         grpcPort: boundPort,
         server: server,
+        requestedGrpcPort: grpcPort,
         dataDir: dataDir,
       );
 
@@ -356,6 +384,14 @@ class LittleLawEngine {
         const Duration(seconds: 60),
         (_) => unawaited(pairing?.flushUnpairOutbox() ?? Future.value()),
       );
+      // TCP 监听看门狗:UDP 发现有重绑自愈,gRPC 监听此前没有——
+      // iOS 切后台/换网后 SecureServerSocket 可能已关闭,发现却仍
+      // 宣告旧端口,对端配对直接 connection refused。定期自检,
+      // 失效即重启监听并同步广播新端口。
+      engine._listenerWatchdog = Timer.periodic(
+        const Duration(seconds: 20),
+        (_) => unawaited(engine.recoverLanListener()),
+      );
       return engine;
     } catch (e) {
       // 启动失败:统一回收已创建的资源(库句柄/半初始化 server),不留泄漏。
@@ -379,6 +415,8 @@ class LittleLawEngine {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
+    _listenerWatchdog?.cancel();
     _unpairRetryTimer?.cancel();
     _unpairInitialTimer?.cancel();
     // 每一步都带超时:任一子系统 dispose 挂起(等永不到达的事件/
@@ -453,14 +491,142 @@ class LittleLawEngine {
 
   // ------------------------------------------------------------ 配对
 
+  /// 检查本机 gRPC 监听是否还活着,失效则重启并重新宣告。
+  ///
+  /// iOS 后台挂起/网络切换后,SecureServerSocket 可能被系统关闭,
+  /// 但进程与 UDP 发现仍在运行、继续宣告旧端口——对端连接被拒
+  /// (errno 1225/111/61)且永远等不到配对弹窗。回前台与看门狗
+  /// 都走这里:先 loopback 自连探测,通则只重宣告;不通才重启
+  /// 监听(优先固定端口,其次原端口,最后随机),并把新端口同步
+  /// 给发现宣告与配对 myInfo 后立即重扫宣告。
+  Future<bool> recoverLanListener() {
+    if (_disposed) return Future.value(false);
+    final running = _listenerRecovery;
+    if (running != null) return running;
+    final task = _recoverLanListener();
+    _listenerRecovery = task;
+    return task.whenComplete(() {
+      if (identical(_listenerRecovery, task)) _listenerRecovery = null;
+    });
+  }
+
+  Future<bool> _recoverLanListener() async {
+    if (await _probeListener(grpcPort)) {
+      await discovery.rescan();
+      return true;
+    }
+    if (_disposed) return false;
+    print('LittleLaw gRPC listener on $grpcPort unreachable, restarting');
+    try {
+      await _server.shutdown().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    final candidates = <int>{
+      if (requestedGrpcPort != 0) requestedGrpcPort,
+      grpcPort,
+      0,
+    };
+    Object? lastError;
+    for (final port in candidates) {
+      if (_disposed) return false;
+      try {
+        final server = await serveEngine(
+          identity: identity,
+          services: [pairing, sync, transfer],
+          port: port,
+        );
+        _server = server;
+        grpcPort = server.port ?? port;
+        pairing.grpcPort = grpcPort;
+        discovery.grpcPort = grpcPort;
+        print('LittleLaw gRPC listener restarted on $grpcPort');
+        await discovery.rescan();
+        return true;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    print('LittleLaw gRPC listener restart failed: $lastError');
+    return false;
+  }
+
+  Future<bool> _probeListener(int port) async {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(milliseconds: 1200),
+      );
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      socket?.destroy();
+    }
+  }
+
+  static bool isConnectionRefused(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('connection refused') ||
+        text.contains('远程计算机拒绝') ||
+        text.contains('econnrefused') ||
+        text.contains('errno = 1225') ||
+        text.contains('errno = 111') ||
+        text.contains('errno = 61');
+  }
+
   /// 向发现的设备发起配对。返回结果含 PIN,需与对端弹窗核对。
-  Future<PairResult> requestPair(DiscoveredDevice device) =>
-      pairing.requestPairWith(
+  ///
+  /// 连接被拒通常意味着宣告端口已失效(对端引擎重启换了随机端口、
+  /// 本地缓存的是旧宣告):重新发现等新宣告,拿到新端点后重试一次;
+  /// 宣告是随机端口时再兜底试固定端口。只对"连接被拒"重试——
+  /// 请求根本没送达,不会在对方弹两次窗。
+  Future<PairResult> requestPair(DiscoveredDevice device) async {
+    try {
+      return await pairing.requestPairWith(
         device.host,
         device.port,
         targetDeviceId: device.info.deviceId,
         expectedFingerprint: device.info.certFingerprint,
       );
+    } catch (e) {
+      if (!isConnectionRefused(e)) rethrow;
+      final endpoints = <(String, int)>[];
+      // 触发对端回执最新宣告(其监听自愈后端口可能已变)。
+      await discovery.rescan();
+      await discovery.probe(device.host);
+      final deadline = DateTime.now().add(const Duration(seconds: 6));
+      while (DateTime.now().isBefore(deadline)) {
+        for (final d in discovery.current) {
+          if (d.deviceId == device.deviceId &&
+              (d.host != device.host || d.port != device.port)) {
+            endpoints.add((d.host, d.port));
+          }
+        }
+        if (endpoints.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        await discovery.probe(device.host);
+      }
+      if (device.port != defaultGrpcPort) {
+        endpoints.add((device.host, defaultGrpcPort));
+      }
+      Object? lastError = e;
+      for (final (host, port) in endpoints) {
+        try {
+          return await pairing.requestPairWith(
+            host,
+            port,
+            targetDeviceId: device.info.deviceId,
+            expectedFingerprint: device.info.certFingerprint,
+          );
+        } catch (retryError) {
+          if (!isConnectionRefused(retryError)) rethrow;
+          lastError = retryError;
+        }
+      }
+      throw lastError!;
+    }
+  }
 
   /// 取消挂起的配对请求(发起方主动取消;对方会收到"拒绝",双方不入账)。
   Future<void> cancelPairRequest(String targetDeviceId) =>

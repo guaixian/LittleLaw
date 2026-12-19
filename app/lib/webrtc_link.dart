@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:littlelaw_core/littlelaw_core.dart';
 
@@ -711,7 +712,14 @@ class WebRtcLinkManager {
         _rendezvousAnswerers.remove(peer.deviceId);
         sink = engine.attachExternalTransport(peer.deviceId, incoming.stream);
         sink!.stream.listen((e) {
-          dc.send(RTCDataChannelMessage.fromBinary(e.writeToBuffer()));
+          try {
+            dc.send(RTCDataChannelMessage.fromBinary(e.writeToBuffer()));
+          } catch (err) {
+            // 发送抛错(消息超限/通道已关)旧版被吞,文件帧静默丢失后
+            // 接收方干等超时。拆除链路触发重连,传输层会断点重试。
+            debugPrint('LittleLaw DataChannel send failed: $err');
+            teardown();
+          }
         });
         _links[peer.deviceId] =
             _ActiveLink(pc: pc, dc: dc, incoming: incoming);

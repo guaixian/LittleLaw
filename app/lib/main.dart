@@ -9,6 +9,8 @@ import 'package:flutter_localizations/flutter_localizations.dart'
 import 'package:cupertino_ui/cupertino_ui.dart'
     show GlobalCupertinoLocalizations;
 import 'package:littlelaw_core/littlelaw_core.dart';
+import 'package:liquid_glass_renderer/liquid_glass_renderer.dart'
+    show LiquidGlass;
 import 'package:media_kit/media_kit.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -54,6 +56,23 @@ String? _argDeviceName;
 /// 全局引擎单例。
 LittleLawEngine? _engine;
 
+/// 回前台恢复局域网监听:iOS 后台挂起/换网后 gRPC 监听可能已被
+/// 系统关闭,发现却仍宣告旧端口,对端配对连接被拒。回前台立即
+/// 自检重启监听并重新宣告,不等看门狗周期。
+class _LanLifecycleObserver with WidgetsBindingObserver {
+  _LanLifecycleObserver(this.engine);
+  final LittleLawEngine engine;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(engine.recoverLanListener());
+    }
+  }
+}
+
+_LanLifecycleObserver? _lanLifecycleObserver;
+
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized(); // 视频播放
@@ -61,12 +80,17 @@ Future<void> main(List<String> args) async {
     if (args[i] == '--data-dir') _argDataDir = args[i + 1];
     if (args[i] == '--name') _argDeviceName = args[i + 1];
   }
-  await themeController.load();
-  await glassEffects.load(); // 性能模式偏好
-  await ProfilePrefs.load();
-  await Pins.load();
-  await FeatureStore.load(); // 个性签名/聊天壁纸
-  await L10n.load(); // 语言设置(跟随系统/中文/English)
+  // 玻璃 shader 预热与偏好加载并行:不预热时首个玻璃面会先画
+  // 一两帧回退灰面再变真玻璃(底部 tab 灰闪的来源之一)。
+  await Future.wait([
+    LiquidGlass.precache(),
+    themeController.load(),
+    glassEffects.load(), // 性能模式偏好
+    ProfilePrefs.load(),
+    Pins.load(),
+    FeatureStore.load(), // 个性签名/聊天壁纸
+    L10n.load(), // 语言设置(跟随系统/中文/English)
+  ]);
   runApp(const LittleLawApp());
 }
 
@@ -358,6 +382,12 @@ class _BootPageState extends State<BootPage> {
         activeEngine = engine;
         rtcManager = rtc;
       });
+      if (_lanLifecycleObserver != null) {
+        WidgetsBinding.instance.removeObserver(_lanLifecycleObserver!);
+      }
+      _lanLifecycleObserver = _LanLifecycleObserver(engine);
+      WidgetsBinding.instance.addObserver(_lanLifecycleObserver!);
+      unawaited(engine.recoverLanListener());
       ShareHandler.attach(engine); // 系统分享面板接入
       PushWake.attach(engine); // FCM 离线推送唤醒(可选,无配置自动禁用)
       // 旧头像超 96KB 会被引擎拒发(对端收不到):启动时自动压缩并重广播。
@@ -756,7 +786,7 @@ Future<void> startPairFlow(
     dialog.close();
     if (!cancelled) {
       showToast(
-        '配对请求没送达 ${device.info.deviceName}:对方可能离线或网络不通($e)',
+        '配对请求没送达 ${device.info.deviceName}:请让对方打开 LittleLaw 并保持前台、确认已允许本地网络权限,再重试($e)',
         type: ToastType.error,
       );
     }
@@ -967,7 +997,15 @@ class _HomeShellState extends State<HomeShell> {
                       }
                       return false;
                     },
-                    child: IndexedStack(index: _index, children: _pages),
+                    child: IndexedStack(
+                      index: _index,
+                      // 每页独立重绘层:切 tab/页内滚动不牵连
+                      // 底部玻璃导航的重绘范围。
+                      children: [
+                        for (final page in _pages)
+                          RepaintBoundary(child: page),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -987,26 +1025,14 @@ class _HomeShellState extends State<HomeShell> {
                   left: GlassNavMetrics.barInset,
                   right: GlassNavMetrics.barInset,
                   bottom: barBottom,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 380),
-                    switchInCurve: const Cubic(0.32, 1.2, 0.42, 1),
-                    switchOutCurve: Curves.easeOut,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween(begin: 0.92, end: 1.0).animate(anim),
-                        alignment: Alignment.bottomLeft,
-                        child: child,
-                      ),
-                    ),
-                    child: GlassNavBar(
-                      key: ValueKey(_navShrunk),
-                      items: items,
-                      index: navIndex,
-                      shrunk: _navShrunk,
-                      onExpand: () => setState(() => _navShrunk = false),
-                      onChanged: onNav,
-                    ),
+                  // 不套 AnimatedSwitcher:展开/收缩由 GlassNavBar
+                  // 内部单层 morph,避免两层玻璃交叉淡入灰闪。
+                  child: GlassNavBar(
+                    items: items,
+                    index: navIndex,
+                    shrunk: _navShrunk,
+                    onExpand: () => setState(() => _navShrunk = false),
+                    onChanged: onNav,
                   ),
                 ),
             ],

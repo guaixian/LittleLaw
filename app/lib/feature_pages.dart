@@ -439,7 +439,7 @@ class _FileCenterPageState extends State<FileCenterPage> {
               subtitle:
                   '${formatBytes(tp.doneBytes)} / ${formatBytes(tp.totalBytes)}'
                   '${_speed[tp.fileId] != null ? ' · ${_speed[tp.fileId]}' : ''}'
-                  '${tp.via.isNotEmpty ? ' · ${tp.via}' : ''}',
+                  '${tp.via == 'envelope' ? ' · 中继传输' : tp.via == 'grpc' ? ' · 直连传输' : ''}',
               trailing: SizedBox(
                 width: 34,
                 height: 34,
@@ -477,10 +477,14 @@ class _FileCenterPageState extends State<FileCenterPage> {
 
   Widget _fileRow(GlassPalette p, Message m) {
     final engine = widget.engine;
+    final failError = _progress[m.fileId]?.error;
     final stateText = switch (m.fileState) {
       Message.fileStateDone => '已完成',
       Message.fileStateTransferring => '传输中',
-      Message.fileStateFailed => '失败 · 点按重试',
+      Message.fileStateFailed =>
+        (failError?.isNotEmpty ?? false)
+            ? '失败:$failError · 点按重试'
+            : '失败 · 点按重试',
       _ => '待下载 · 点按拉取',
     };
     return GlassRow(

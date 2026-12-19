@@ -161,7 +161,6 @@ class MessageStateChanged extends EngineEvent {
 //  - 删除即墓碑:ChatDeleted 到达后两端都硬删除,Telegram 模式。
 // ---------------------------------------------------------------------------
 
-
 /// 与某台设备的当前连接路径(UI 状态可视化)。
 enum PeerLinkKind { direct, mailbox, offline }
 
@@ -1158,16 +1157,19 @@ class SyncEngine extends pbg.SyncServiceBase {
     }
   }
 
-  void _push(String peerId, pb.Envelope env) {
+  /// 返回是否经活链路投出(邮箱兜底不计)。有状态信封(文件帧/拉取)
+  /// 的调用方必须据此判断是否需要重试,不能再静默丢弃后干等超时。
+  bool _push(String peerId, pb.Envelope env) {
     // 双路投递:幂等族信封(消息/删除/回执/回应/群定义/资料/剪贴板)在连着
     // 中转服务器时同时落一份到离线邮箱——活链路即时达,链路僵死时靠对端
     // 轮询邮箱兜底(msg_id 幂等去重,双份无害)。有状态信封(文件帧/拉取)
     // 绝不走邮箱,无活链路时丢弃,由调用方的超时/重试兜底。
-    _pushLive(peerId, env);
+    final delivered = _pushLive(peerId, env);
     final rc = _rendezvous;
     if (rc != null && rc.connected && _mailboxSafe(env)) {
       unawaited(rc.pushMailbox(peerId, env.writeToBuffer()));
     }
+    return delivered;
   }
 
   /// 尝试经活 sink 投递;返回是否投出。
@@ -1451,7 +1453,9 @@ class SyncEngine extends pbg.SyncServiceBase {
   }
 
   /// 向指定对端发送信封(供 TransferManager 等内部模块使用)。
-  void sendEnvelope(String peerId, pb.Envelope env) => _push(peerId, env);
+  /// 返回是否经活链路投出;文件拉取/数据帧不走离线邮箱,
+  /// 返回 false 即本次未送达,调用方应重试或明确报错。
+  bool sendEnvelope(String peerId, pb.Envelope env) => _push(peerId, env);
 
   /// 重放本端 ops(对端重连补发)。入库时 op_seq 未知,此处按分配的
   /// seq 回填,保证对端游标能推进、ACK 能回流、ops 能压缩。

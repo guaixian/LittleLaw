@@ -109,6 +109,8 @@ class GlassContainer extends StatelessWidget {
     this.height,
     this.alignment,
     this.clip = true,
+    this.glassFrost,
+    this.underlayColor,
   });
 
   final Widget child;
@@ -127,6 +129,14 @@ class GlassContainer extends StatelessWidget {
   final double? height;
   final AlignmentGeometry? alignment;
   final bool clip;
+
+  /// 显式霜化 sigma。常驻浮层(tab bar)传低档值:预设 frost 会按
+  /// 尺寸/设备再抬高,显式值原样使用,采样范围更小、变化时更稳。
+  final double? glassFrost;
+
+  /// 玻璃层首帧/重采样未就绪时垫在下面的底色。传与皮肤背景一致的
+  /// 半透明色,避免 shader 回退帧露出灰底。
+  final Color? underlayColor;
 
   @override
   Widget build(BuildContext context) {
@@ -156,8 +166,14 @@ class GlassContainer extends StatelessWidget {
       core = LiquidGlass.withOwnLayer(
         shape: shape,
         settings: p.isDark
-            ? LiquidGlassSettings.ios27RegularDark(tintAmount: 0.18)
-            : LiquidGlassSettings.ios27RegularLight(tintAmount: 0.18),
+            ? LiquidGlassSettings.ios27RegularDark(
+                tintAmount: 0.18,
+                frost: glassFrost,
+              )
+            : LiquidGlassSettings.ios27RegularLight(
+                tintAmount: 0.18,
+                frost: glassFrost,
+              ),
         appearance: LiquidGlassAppearance.ios27Regular(
           brightness: p.brightness,
           tint: (tint ?? p.cardTop).withValues(alpha: p.isDark ? 0.08 : 0.10),
@@ -229,12 +245,31 @@ class GlassContainer extends StatelessWidget {
         panel = ClipRRect(
           borderRadius: br,
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            // 常驻浮层传了低档 frost 时,回退模糊同步降档(18→12)。
+            filter: ImageFilter.blur(
+              sigmaX: glassFrost == null ? 18 : 12,
+              sigmaY: glassFrost == null ? 18 : 12,
+            ),
             child: panel,
           ),
         );
       }
       core = panel;
+    }
+
+    if (useBlur && underlayColor != null) {
+      // 垫色在玻璃采样层之下:shader 首帧回退/尺寸变化重采样时,
+      // 露出的是皮肤色而不是灰。半透明,不吃掉玻璃的透感。
+      core = Stack(
+        children: [
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: underlayColor, borderRadius: br),
+            ),
+          ),
+          core,
+        ],
+      );
     }
 
     final shadows = (!reduced && shadow)
@@ -1157,125 +1192,159 @@ class GlassNavBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = GlassPalette.of(context);
-    if (shrunk) {
-      final item = items[index];
-      return Align(
+    final item = items[index];
+    // 单层常驻:展开/收缩共用同一个 GlassContainer 元素,只 morph
+    // 尺寸与内部内容。旧实现两态是两棵不同的树,外层再套
+    // AnimatedSwitcher 交叉淡入,等于同时挂两层液态玻璃、新层首帧
+    // shader 未就绪回退灰面——这就是变化时灰底闪一下的来源。
+    // RepaintBoundary 把导航重绘与页面隔离,滑块/图标变化不牵连
+    // 页面层,页面滚动也不逼导航整层重画(backdrop 采样除外)。
+    return RepaintBoundary(
+      child: Align(
         alignment: Alignment.centerLeft,
-        child: GestureDetector(
-          onTap: onExpand,
-          child: GlassContainer(
-            height: 52,
-            radius: 26,
-            blur: true,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _GlassNavIcon(
-                  icon: item.icon,
-                  size: 22,
-                  color: p.accent,
-                  count: item.count,
-                  selected: true,
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  item.label,
-                  style: GlassText.label(
-                    p,
-                  ).copyWith(color: p.accent, fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-    return GlassContainer(
-      height: GlassNavMetrics.barHeight,
-      radius: GlassNavMetrics.barRadius,
-      blur: true,
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      child: LayoutBuilder(
-        builder: (context, c) {
-          final slot = c.maxWidth / items.length;
-          return Stack(
-            children: [
-              // 选中滑块:弹簧曲线滑动(iOS 玻璃 tab 观感)。
-              AnimatedPositioned(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeOutCubic,
-                left: slot * index + 3,
-                top: 8,
-                width: slot - 6,
-                height: 46,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    // Telegram iOS:选中灰胶囊滑块,无辉光。
-                    color: p.isDark
-                        ? Colors.white.withValues(alpha: 0.14)
-                        : Colors.black.withValues(alpha: 0.07),
-                    borderRadius: BorderRadius.circular(23),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    Expanded(
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {
-                          if (i == index) return;
-                          HapticFeedback.selectionClick();
-                          onChanged(i);
-                        },
-                        child: SizedBox(
-                          height: GlassNavMetrics.barHeight,
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final fullWidth = constraints.maxWidth.isFinite
+                ? constraints.maxWidth
+                : 320.0;
+            return AnimatedSize(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.centerLeft,
+              child: GlassContainer(
+                width: shrunk ? null : fullWidth,
+                height: shrunk ? 52 : GlassNavMetrics.barHeight,
+                radius: GlassNavMetrics.barRadius,
+                blur: true,
+                // 常驻浮层低档霜化:采样范围小,切页/滚动时更稳。
+                glassFrost: 2.4,
+                // 垫皮肤色:玻璃重采样未就绪的帧露出皮肤底而非灰。
+                underlayColor: Color.alphaBlend(
+                  p.skin.withValues(alpha: 0.10),
+                  p.gradientBottom,
+                ).withValues(alpha: p.isDark ? 0.62 : 0.55),
+                padding: EdgeInsets.symmetric(horizontal: shrunk ? 18 : 6),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 160),
+                  // 只淡入新内容、尺寸立即按新内容算:旧内容不参与
+                  // 布局,AnimatedSize 才能与淡入同步 morph。
+                  layoutBuilder: (currentChild, previousChildren) =>
+                      currentChild ?? const SizedBox.shrink(),
+                  transitionBuilder: (child, animation) =>
+                      FadeTransition(opacity: animation, child: child),
+                  child: shrunk
+                      ? GestureDetector(
+                          key: const ValueKey('nav-shrunk'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onExpand,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              AnimatedScale(
-                                scale: 1.0,
-                                duration: const Duration(milliseconds: 320),
-                                curve: const Cubic(0.32, 1.4, 0.42, 1),
-                                child: _GlassNavIcon(
-                                  icon: items[i].icon,
-                                  size: 22,
-                                  color: i == index
-                                      ? p.accent
-                                      : p.textSecondary,
-                                  count: items[i].count,
-                                  selected: i == index,
-                                ),
+                              _GlassNavIcon(
+                                icon: item.icon,
+                                size: 22,
+                                color: p.accent,
+                                count: item.count,
+                                selected: true,
                               ),
-                              const SizedBox(height: 1),
+                              const SizedBox(width: 7),
                               Text(
-                                items[i].label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  height: 1.1,
-                                  fontWeight: i == index
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                  color: i == index
-                                      ? p.accent
-                                      : p.textSecondary,
+                                item.label,
+                                style: GlassText.label(p).copyWith(
+                                  color: p.accent,
+                                  fontWeight: FontWeight.w600,
                                 ),
                               ),
                             ],
                           ),
+                        )
+                      : SizedBox(
+                          key: const ValueKey('nav-full'),
+                          width: fullWidth - 12,
+                          child: _fullContent(p, fullWidth - 12),
                         ),
-                      ),
-                    ),
-                ],
+                ),
               ),
-            ],
-          );
-        },
+            );
+          },
+        ),
       ),
+    );
+  }
+
+  Widget _fullContent(GlassPalette p, double width) {
+    final slot = width / items.length;
+    return Stack(
+      children: [
+        // 选中滑块:只做 transform 平移(不逐帧布局),玻璃层与
+        // 图标行都不参与动画重排,避免每帧重算模糊采样区。
+        Positioned(
+          left: 3,
+          top: 8,
+          width: slot - 6,
+          height: 46,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            transform: Matrix4.translationValues(slot * index, 0, 0),
+            child: RepaintBoundary(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  // Telegram iOS:选中灰胶囊滑块,无辉光。
+                  color: p.isDark
+                      ? Colors.white.withValues(alpha: 0.14)
+                      : Colors.black.withValues(alpha: 0.07),
+                  borderRadius: BorderRadius.circular(23),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Row(
+          children: [
+            for (var i = 0; i < items.length; i++)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (i == index) return;
+                    HapticFeedback.selectionClick();
+                    onChanged(i);
+                  },
+                  child: SizedBox(
+                    height: GlassNavMetrics.barHeight,
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        _GlassNavIcon(
+                          icon: items[i].icon,
+                          size: 22,
+                          color: i == index ? p.accent : p.textSecondary,
+                          count: items[i].count,
+                          selected: i == index,
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          items[i].label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            height: 1.1,
+                            fontWeight: i == index
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: i == index ? p.accent : p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
